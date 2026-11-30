@@ -458,7 +458,7 @@
                             <div class="col-5">
                                 <label class="small text-white-50 d-block">Quantità Oggetti Finiti (max {{ project.remaining_objects }})</label>
                                 <input type="number" class="form-control bg-dark text-white output-qty-input"
-                                    value="{% if project.completed_items > project.produced_quantity %}{{ project.completed_items|add:'-'|add:project.produced_quantity }}{% else %}{{ project.remaining_objects }}{% endif %}"
+                                    value="{{ suggested_completion_qty }}"
                                     min="0" max="{{ project.remaining_objects }}">
                             </div>
                         </div>

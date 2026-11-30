@@ -42,6 +42,15 @@ def project_detail(request, project_id):
     pending_quantity = work_order.total_expected_pieces - work_order.produced_quantity
     if pending_quantity < 0: pending_quantity = 0
 
+    completed_items_count = work_order.completed_items
+    if completed_items_count > work_order.produced_quantity:
+        suggested_completion_qty = min(
+            completed_items_count - work_order.produced_quantity,
+            work_order.remaining_objects
+        )
+    else:
+        suggested_completion_qty = work_order.remaining_objects
+
     referer = request.GET.get('from', 'kanban')
 
     if request.method == 'POST' and 'add_print_file_form' in request.POST:
@@ -59,6 +68,7 @@ def project_detail(request, project_id):
     context = {
         'project': work_order,
         'total_project_cost': total_project_cost,
+        'suggested_completion_qty': suggested_completion_qty,
         'completion_form': CompleteWorkOrderForm(initial={
             'stock_item_name': work_order.name, 
             'stock_item_quantity': pending_quantity if pending_quantity > 0 else work_order.quantity

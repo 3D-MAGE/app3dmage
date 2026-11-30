@@ -4,7 +4,7 @@ from django.db import models
 from django.db.models import Sum, F, Case, When, IntegerField, Value
 from django.utils import timezone
 from django.conf import settings
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from .managers import WorkOrderManager, RawMaterialManager
 
 def get_app_version():
@@ -854,20 +854,23 @@ class StockItem(models.Model):
         total_gross = (self.sale_price or Decimal('0.00')) * self.quantity
         if not self.payment_method:
             return total_gross
-        
+
         method_name = self.payment_method.name.lower()
         if 'satispay business' in method_name:
             effective_date = datetime.date(2026, 9, 4)
             if self.sold_at and self.sold_at < effective_date:
-                return (total_gross * Decimal('0.99')).quantize(Decimal('0.01')) # 1% fee storica
+                fee_rate = Decimal('0.01')  # 1% fee storica
+            elif total_gross < Decimal('10.00'):
+                return total_gross  # 0% fee sotto i 10€
             else:
-                if total_gross < Decimal('10.00'):
-                    return total_gross # 0% fee sotto i 10€
-                return (total_gross * Decimal('0.9905')).quantize(Decimal('0.01')) # 0.95% fee
+                fee_rate = Decimal('0.0095')  # 0.95% fee da 10€ in su
         elif 'sumup' in method_name or 'sum up' in method_name:
-            return (total_gross * Decimal('0.9805')).quantize(Decimal('0.01')) # 1.95% fee
-        
-        return total_gross
+            fee_rate = Decimal('0.0195')  # 1.95% fee
+        else:
+            return total_gross
+
+        fee = (total_gross * fee_rate).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        return total_gross - fee
 
     def get_net_profit(self):
         """Net revenue minus total production cost."""

@@ -489,6 +489,143 @@ class CustomIdProgressiveTests(TestCase):
             self.assertEqual(it.custom_id, f"{self.current_year_prefix}004")
 
 
+class PaymentFeeCalculationTests(TestCase):
+    def setUp(self):
+        from .models import PaymentMethod
+        self.satispay = PaymentMethod.objects.create(name='Satispay Business')
+        self.sumup = PaymentMethod.objects.create(name='SumUp')
+
+    def test_satispay_business_fees(self):
+        import datetime
+        from decimal import Decimal
+
+        # 10.00€ dal 04/09/2026 -> 0.95% = 0.095 -> 0.10€ fee -> 9.90€ netto
+        item_10 = StockItem(
+            name='Oggetto 10',
+            quantity=1,
+            sale_price=Decimal('10.00'),
+            payment_method=self.satispay,
+            sold_at=datetime.date(2026, 11, 30),
+        )
+        self.assertEqual(item_10.get_net_revenue(), Decimal('9.90'))
+
+        # 10.00€ senza sold_at (nuova vendita di default) -> 9.90€ netto
+        item_10_nodate = StockItem(
+            name='Oggetto 10 NoData',
+            quantity=1,
+            sale_price=Decimal('10.00'),
+            payment_method=self.satispay,
+        )
+        self.assertEqual(item_10_nodate.get_net_revenue(), Decimal('9.90'))
+
+        # 9.99€ dal 04/09/2026 -> 0% fee -> 9.99€ netto
+        item_under_10 = StockItem(
+            name='Oggetto 9.99',
+            quantity=1,
+            sale_price=Decimal('9.99'),
+            payment_method=self.satispay,
+            sold_at=datetime.date(2026, 11, 30),
+        )
+        self.assertEqual(item_under_10.get_net_revenue(), Decimal('9.99'))
+
+        # 30.00€ dal 04/09/2026 -> 0.95% = 0.285 -> 0.29€ fee -> 29.71€ netto
+        item_30 = StockItem(
+            name='Oggetto 30',
+            quantity=3,
+            sale_price=Decimal('10.00'),
+            payment_method=self.satispay,
+            sold_at=datetime.date(2026, 11, 30),
+        )
+        self.assertEqual(item_30.get_net_revenue(), Decimal('29.71'))
+
+        # Storico (< 2026-09-04): 10.00€ -> 1% = 0.10€ -> 9.90€ netto
+        item_hist_10 = StockItem(
+            name='Oggetto Storico 10',
+            quantity=1,
+            sale_price=Decimal('10.00'),
+            payment_method=self.satispay,
+            sold_at=datetime.date(2026, 9, 3),
+        )
+        self.assertEqual(item_hist_10.get_net_revenue(), Decimal('9.90'))
+
+        # Storico (< 2026-09-04): 5.00€ -> 1% = 0.05€ -> 4.95€ netto
+        item_hist_5 = StockItem(
+            name='Oggetto Storico 5',
+            quantity=1,
+            sale_price=Decimal('5.00'),
+            payment_method=self.satispay,
+            sold_at=datetime.date(2026, 9, 3),
+        )
+        self.assertEqual(item_hist_5.get_net_revenue(), Decimal('4.95'))
+
+    def test_sumup_fees(self):
+        import datetime
+        from decimal import Decimal
+
+        # 10.00€ SumUp -> 1.95% = 0.195 -> 0.20€ fee -> 9.80€ netto
+        item_sumup = StockItem(
+            name='Oggetto SumUp',
+            quantity=1,
+            sale_price=Decimal('10.00'),
+            payment_method=self.sumup,
+            sold_at=datetime.date(2026, 11, 30),
+        )
+        self.assertEqual(item_sumup.get_net_revenue(), Decimal('9.80'))
+
+
+class CompletionModalPrefillTests(TestCase):
+    def setUp(self):
+        from django.contrib.auth.models import User
+        self.user = User.objects.create_user('testuser_completion', 'test@example.com', 'pass123')
+        self.client.force_login(self.user)
+
+    def test_prefill_single_completed_object(self):
+        wo = WorkOrder.objects.create(name='Castello Hogwarts', quantity=1, produced_quantity=0)
+        PrintFile.objects.create(work_order=wo, name='Castello.gcode', status=PrintFile.Status.DONE)
+
+        res = self.client.get(reverse('project_detail', args=[wo.id]))
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.context['suggested_completion_qty'], 1)
+
+        html = res.content.decode('utf-8')
+        self.assertNotIn('value="1-0"', html)
+        self.assertIn('value="1"', html)
+
+    def test_prefill_partial_completed_with_produced(self):
+        project = Project.objects.create(name='Set 5 Oggetti')
+        part = ProjectPart.objects.create(project=project, name='Corpo', pieces_per_item=1)
+        wo = WorkOrder.objects.create(project=project, name='Set 5 Oggetti', quantity=5, produced_quantity=1)
+        PrintFile.objects.create(
+            work_order=wo,
+            project_part=part,
+            name='Corpo.gcode',
+            status=PrintFile.Status.DONE,
+            produced_quantity=3,
+            actual_quantity=3,
+        )
+
+        res = self.client.get(reverse('project_detail', args=[wo.id]))
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(wo.completed_items, 3)
+        self.assertEqual(res.context['suggested_completion_qty'], 2)
+
+        html = res.content.decode('utf-8')
+        self.assertNotIn('value="3-1"', html)
+        self.assertIn('value="2"', html)
+
+    def test_prefill_fallback_to_remaining_when_no_completed(self):
+        wo = WorkOrder.objects.create(name='Ordine Incompleto', quantity=3, produced_quantity=0)
+        PrintFile.objects.create(work_order=wo, name='Pezzo.gcode', status=PrintFile.Status.TODO)
+
+        res = self.client.get(reverse('project_detail', args=[wo.id]))
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(wo.completed_items, 0)
+        self.assertEqual(res.context['suggested_completion_qty'], 3)
+
+        html = res.content.decode('utf-8')
+        self.assertIn('value="3"', html)
+
+
 
 
 

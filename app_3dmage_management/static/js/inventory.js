@@ -8,22 +8,28 @@ let isTransitioning = false;
 // Utility globale per il calcolo del prezzo netto (commissioni)
 window.calculateNetPrice = function (grossPrice, methodName, soldAt) {
     if (isNaN(grossPrice)) return grossPrice;
-    
+
     const method = methodName.toLowerCase();
+    const grossCents = Math.round(grossPrice * 100);
+    let feeBps = 0;
+
     if (method.includes('satispay business')) {
-        // Se la data di vendita è antecedente a oggi (04/09/2026), mantiene la vecchia commissione 1%
+        // Se la data di vendita è antecedente al 04/09/2026, mantiene la vecchia commissione 1%
         if (soldAt && soldAt < '2026-09-04') {
-            return Math.round(grossPrice * 0.99 * 100) / 100; // 1% fee storica
+            feeBps = 100; // 1% fee storica
+        } else if (grossPrice < 10) {
+            return grossCents / 100; // 0% fee sotto i 10€
+        } else {
+            feeBps = 95; // 0.95% fee da 10€ in su
         }
-        // Da oggi: sotto i 10€ nessuna commissione, da 10€ in su 0.95%
-        if (grossPrice < 10) {
-            return Math.round(grossPrice * 100) / 100; // 0% fee
-        }
-        return Math.round(grossPrice * 0.9905 * 100) / 100; // 0.95% fee
     } else if (method.includes('sumup') || method.includes('sum up')) {
-        return Math.round(grossPrice * 0.9805 * 100) / 100; // 1.95% fee
+        feeBps = 195; // 1.95% fee
+    } else {
+        return grossPrice;
     }
-    return grossPrice;
+
+    const feeCents = Math.floor((grossCents * feeBps + 5000) / 10000);
+    return (grossCents - feeCents) / 100;
 };
 
 // --- INIZIALIZZAZIONE STATICA (UNA SOLA VOLTA) ---
