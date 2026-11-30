@@ -626,6 +626,193 @@ class CompletionModalPrefillTests(TestCase):
         self.assertIn('value="3"', html)
 
 
+class TransferAccountingTests(TestCase):
+    def setUp(self):
+        from django.contrib.auth.models import User
+        from decimal import Decimal
+        self.user = User.objects.create_user('transfer_tester', 't@example.com', 'pass123')
+        self.client.force_login(self.user)
+        self.vinted = PaymentMethod.objects.create(name='Vinted', balance=Decimal('150.00'))
+        self.sumup = PaymentMethod.objects.create(name='SumUp', balance=Decimal('200.00'))
+        self.satispay = PaymentMethod.objects.create(name='Satispay Business', balance=Decimal('80.00'))
+
+    def test_transfer_funds_creates_record_updates_balances_and_keeps_profit_unchanged(self):
+        from decimal import Decimal
+        from .models import Transfer
+
+        today_str = timezone.now().date().strftime('%Y-%m-%d')
+        res = self.client.post(reverse('transfer_funds'), {
+            'source': self.vinted.id,
+            'destination': self.sumup.id,
+            'amount': '50,00',
+            'transfer_date': today_str,
+            'notes': 'Ritiro saldo Vinted',
+        })
+        self.assertEqual(res.status_code, 302)
+
+        self.vinted.refresh_from_db()
+        self.sumup.refresh_from_db()
+        self.assertEqual(self.vinted.balance, Decimal('100.00'))
+        self.assertEqual(self.sumup.balance, Decimal('250.00'))
+
+        tr = Transfer.objects.get()
+        self.assertEqual(tr.source, self.vinted)
+        self.assertEqual(tr.destination, self.sumup)
+        self.assertEqual(tr.amount, Decimal('50.00'))
+        self.assertEqual(tr.notes, 'Ritiro saldo Vinted')
+
+        dash = self.client.get(reverse('accounting_dashboard'))
+        self.assertEqual(dash.status_code, 200)
+        self.assertEqual(dash.context['total_income'], Decimal('0.00'))
+        self.assertEqual(dash.context['total_expenses'], Decimal('0.00'))
+        self.assertEqual(dash.context['profit'], Decimal('0.00'))
+        self.assertEqual(dash.context['total_transfers'], Decimal('50.00'))
+        self.assertEqual(dash.context['transfers_count'], 1)
+
+    def test_transfer_funds_rejects_same_source_and_destination(self):
+        from decimal import Decimal
+        from .models import Transfer
+
+        res = self.client.post(reverse('transfer_funds'), {
+            'source': self.vinted.id,
+            'destination': self.vinted.id,
+            'amount': '25.00',
+            'transfer_date': timezone.now().date().strftime('%Y-%m-%d'),
+            'notes': 'Invalido',
+        })
+        self.assertEqual(res.status_code, 302)
+        self.vinted.refresh_from_db()
+        self.assertEqual(self.vinted.balance, Decimal('150.00'))
+        self.assertEqual(Transfer.objects.count(), 0)
+
+    def test_edit_transfer_updates_balances_including_account_swap(self):
+        from decimal import Decimal
+        from .models import Transfer
+
+        # Crea trasferimento iniziale: Vinted -> SumUp 40.00 (saldi diventano 110 / 240)
+        tr = Transfer.objects.create(
+            source=self.vinted,
+            destination=self.sumup,
+            amount=Decimal('40.00'),
+            transfer_date=timezone.now().date(),
+            notes='Iniziale',
+        )
+        self.vinted.balance = Decimal('110.00')
+        self.vinted.save()
+        self.sumup.balance = Decimal('240.00')
+        self.sumup.save()
+
+        # Scambia origine/destinazione e cambia importo: SumUp -> Vinted 30.00
+        # Storno vecchio: Vinted 150, SumUp 200. Nuovo: SumUp 170, Vinted 180.
+        res = self.client.post(reverse('edit_transfer', args=[tr.id]), {
+            'source': self.sumup.id,
+            'destination': self.vinted.id,
+            'amount': '30,00',
+            'transfer_date': timezone.now().date().strftime('%Y-%m-%d'),
+            'notes': 'Modificato',
+        })
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()['status'], 'ok')
+
+        self.vinted.refresh_from_db()
+        self.sumup.refresh_from_db()
+        tr.refresh_from_db()
+        self.assertEqual(self.vinted.balance, Decimal('180.00'))
+        self.assertEqual(self.sumup.balance, Decimal('170.00'))
+        self.assertEqual(tr.amount, Decimal('30.00'))
+        self.assertEqual(tr.notes, 'Modificato')
+
+    def test_delete_transfer_reverts_balances(self):
+        from decimal import Decimal
+        from .models import Transfer
+
+        tr = Transfer.objects.create(
+            source=self.satispay,
+            destination=self.sumup,
+            amount=Decimal('25.00'),
+            transfer_date=timezone.now().date(),
+            notes='Da cancellare',
+        )
+        self.satispay.balance = Decimal('55.00')
+        self.satispay.save()
+        self.sumup.balance = Decimal('225.00')
+        self.sumup.save()
+
+        res = self.client.post(reverse('delete_transfer', args=[tr.id]))
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()['status'], 'ok')
+
+        self.satispay.refresh_from_db()
+        self.sumup.refresh_from_db()
+        self.assertEqual(self.satispay.balance, Decimal('80.00'))
+        self.assertEqual(self.sumup.balance, Decimal('200.00'))
+        self.assertEqual(Transfer.objects.count(), 0)
+
+    def test_accounting_dashboard_filters_and_tabs(self):
+        from decimal import Decimal
+        from .models import Transfer
+
+        today = timezone.now().date()
+        StockItem.objects.create(
+            name='Vendita Test',
+            quantity=1,
+            status='SOLD',
+            sale_price=Decimal('20.00'),
+            payment_method=self.vinted,
+            sold_at=today,
+        )
+        Expense.objects.create(
+            description='Spesa Test',
+            amount=Decimal('10.00'),
+            payment_method=self.sumup,
+            expense_date=today,
+        )
+        Transfer.objects.create(
+            source=self.vinted,
+            destination=self.sumup,
+            amount=Decimal('15.00'),
+            transfer_date=today,
+            notes='Prelievo Vinted',
+        )
+
+        # Tab default ('all')
+        res_all = self.client.get(reverse('accounting_dashboard'))
+        self.assertEqual(res_all.status_code, 200)
+        self.assertEqual(res_all.context['active_tab'], 'all')
+        self.assertEqual(res_all.context['income_count'], 1)
+        self.assertEqual(res_all.context['expenses_count'], 1)
+        self.assertEqual(res_all.context['transfers_count'], 1)
+        self.assertEqual(res_all.context['all_movements_count'], 3)
+        self.assertEqual(len(res_all.context['all_movements']), 3)
+
+        # Filtro per Vinted -> mostra trasferimento in uscita
+        res_vinted = self.client.get(reverse('accounting_dashboard'), {'payment_method': self.vinted.id})
+        self.assertEqual(res_vinted.status_code, 200)
+        self.assertEqual(res_vinted.context['income_count'], 1)
+        self.assertEqual(res_vinted.context['expenses_count'], 0)
+        self.assertEqual(res_vinted.context['transfers_count'], 1)
+        transfer_movs = [m for m in res_vinted.context['all_movements'] if m['type'] == 'transfer']
+        self.assertEqual(len(transfer_movs), 1)
+        self.assertEqual(transfer_movs[0]['direction'], 'transfer_out')
+
+        # Filtro per SumUp -> mostra trasferimento in entrata
+        res_sumup = self.client.get(reverse('accounting_dashboard'), {'payment_method': self.sumup.id})
+        self.assertEqual(res_sumup.status_code, 200)
+        self.assertEqual(res_sumup.context['income_count'], 0)
+        self.assertEqual(res_sumup.context['expenses_count'], 1)
+        self.assertEqual(res_sumup.context['transfers_count'], 1)
+        transfer_movs_sumup = [m for m in res_sumup.context['all_movements'] if m['type'] == 'transfer']
+        self.assertEqual(len(transfer_movs_sumup), 1)
+        self.assertEqual(transfer_movs_sumup[0]['direction'], 'transfer_in')
+
+        # Altri tab
+        for tab in ('income', 'expenses', 'transfers'):
+            r = self.client.get(reverse('accounting_dashboard'), {'tab': tab})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.context['active_tab'], tab)
+            self.assertIsNone(r.context['all_movements'])
+
+
 
 
 

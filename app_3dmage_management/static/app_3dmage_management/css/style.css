@@ -228,6 +228,48 @@ input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(1); }
 .cassa-total { font-size: 1.1rem; font-weight: 500; color: var(--primary-color) !important; }
 .card.bg-dark-card .d-flex span { color: var(--text-light) !important; }
 
+.payment-method-card {
+    border: 1px solid transparent !important;
+    transition: border-color 0.2s ease, background-color 0.2s ease, transform 0.15s ease;
+}
+.payment-method-card:hover {
+    border-color: rgba(255, 165, 0, 0.5) !important;
+    background-color: var(--dark-card-lighter) !important;
+}
+.payment-method-card-active {
+    border: 2px solid var(--primary-color) !important;
+    background-color: rgba(255, 165, 0, 0.12) !important;
+}
+.edit-balance-btn {
+    color: #adb5bd;
+    line-height: 1;
+    transition: color 0.15s ease;
+}
+.edit-balance-btn:hover,
+.edit-balance-btn:focus {
+    color: var(--primary-color);
+}
+.clickable-row {
+    cursor: pointer;
+}
+.accounting-tabs .nav-link {
+    color: var(--text-light);
+    background-color: var(--dark-card);
+    border: 1px solid #444;
+    font-weight: 500;
+    transition: all 0.2s ease;
+}
+.accounting-tabs .nav-link:hover {
+    border-color: var(--primary-color);
+    color: var(--primary-color);
+}
+.accounting-tabs .nav-link.active {
+    background-color: var(--primary-color) !important;
+    border-color: var(--primary-color) !important;
+    color: #000 !important;
+    font-weight: 700;
+}
+
 /* Sticky Table Header - Simplified for stability */
 .table-sticky-header-custom {
     border-collapse: separate;
@@ -501,6 +543,16 @@ html.light-theme .settings-nav .nav-link:hover { background-color: #6c757d; colo
 html.light-theme .text-muted { color: #6c757d !important; }
 html.light-theme .maintenance-card { border-color: #dee2e6; }
 html.light-theme .maintenance-log-list .list-group-item, html.light-theme .maintenance-counters .border-end { border-color: #dee2e6 !important; }
+html.light-theme .payment-method-card { border: 1px solid #dee2e6 !important; }
+html.light-theme .payment-method-card:hover { background-color: #f8f9fa !important; border-color: var(--primary-color) !important; }
+html.light-theme .payment-method-card-active { border: 2px solid var(--primary-color) !important; background-color: rgba(255, 165, 0, 0.12) !important; }
+html.light-theme .edit-balance-btn { color: #6c757d; }
+html.light-theme .edit-balance-btn:hover, html.light-theme .edit-balance-btn:focus { color: var(--primary-color); }
+html.light-theme .accounting-tabs .nav-link { color: var(--text-light); background-color: #ffffff; border-color: #dee2e6; }
+html.light-theme .accounting-tabs .nav-link.active { color: #000 !important; }
+html.light-theme #accounting-movements-container .text-white-50 { color: #6c757d !important; }
+html.light-theme .table .badge.bg-dark { background-color: #e9ecef !important; color: #212529 !important; border-color: #ced4da !important; }
+html.light-theme .table .badge.bg-secondary { background-color: #e9ecef !important; color: #212529 !important; }
 
 
 

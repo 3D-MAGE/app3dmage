@@ -1,7 +1,7 @@
 from django import forms
 from .models import (
     WorkOrder, PrintFile, Project, MasterPrintFile, Category, Printer, Plate, Filament, Spool, 
-    StockItem, Expense, PaymentMethod, ExpenseCategory, MaintenanceLog, GlobalSetting, ProjectPart,
+    StockItem, Expense, PaymentMethod, ExpenseCategory, Transfer, MaintenanceLog, GlobalSetting, ProjectPart,
     RawMaterial, RawMaterialPurchase, ProjectRawMaterial, WorkOrderRawMaterial, Note
 )
 import datetime
@@ -307,13 +307,49 @@ class ManualIncomeForm(forms.ModelForm):
             'notes': 'Note'
         }
 
-class TransferForm(forms.Form):
-    amount = forms.DecimalField(label="Importo", widget=forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01'}))
-    source = forms.ModelChoiceField(queryset=PaymentMethod.objects.all(), label="Da Conto", widget=forms.Select(attrs={'class': 'form-select'}))
-    destination = forms.ModelChoiceField(queryset=PaymentMethod.objects.all(), label="A Conto", widget=forms.Select(attrs={'class': 'form-select'}))
+class TransferForm(forms.ModelForm):
+    source = forms.ModelChoiceField(
+        queryset=PaymentMethod.objects.all(),
+        label="Da Conto",
+        widget=forms.Select(attrs={'class': 'form-select'})
+    )
+    destination = forms.ModelChoiceField(
+        queryset=PaymentMethod.objects.all(),
+        label="A Conto",
+        widget=forms.Select(attrs={'class': 'form-select'})
+    )
+    amount = forms.DecimalField(
+        label="Importo (€)",
+        min_value=Decimal('0.01'),
+        max_digits=10,
+        decimal_places=2,
+        widget=forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01', 'min': '0.01'})
+    )
+    transfer_date = forms.DateField(
+        label="Data Trasferimento",
+        initial=datetime.date.today,
+        widget=forms.DateInput(attrs={'type': 'date', 'class': 'form-control'}, format='%Y-%m-%d')
+    )
+
+    class Meta:
+        model = Transfer
+        fields = ['source', 'destination', 'amount', 'transfer_date', 'notes']
+        widgets = {
+            'notes': forms.Textarea(attrs={
+                'class': 'form-control',
+                'rows': 2,
+                'placeholder': 'Es. Ritiro saldo Vinted, accredito Satispay...'
+            }),
+        }
+        labels = {
+            'notes': 'Note',
+        }
+
     def clean(self):
         cleaned_data = super().clean()
-        if cleaned_data.get("source") == cleaned_data.get("destination"):
+        source = cleaned_data.get("source")
+        destination = cleaned_data.get("destination")
+        if source and destination and source == destination:
             raise forms.ValidationError("Il conto di origine e destinazione non possono essere gli stessi.")
         return cleaned_data
 

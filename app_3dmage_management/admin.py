@@ -2,7 +2,7 @@ from django.contrib import admin, messages
 from django.db import transaction, models
 from .models import (
     Category, Printer, Plate, Filament, Spool, Project, MasterPrintFile, WorkOrder, PrintFile,
-    StockItem, PaymentMethod, Expense, ExpenseCategory, MaintenanceLog, GlobalSetting, Quote, Notification, Note
+    StockItem, PaymentMethod, Expense, ExpenseCategory, Transfer, MaintenanceLog, GlobalSetting, Quote, Notification, Note
 )
 
 # Registra i modelli per renderli visibili nel pannello di amministrazione
@@ -18,6 +18,7 @@ admin.site.register(StockItem)
 admin.site.register(PaymentMethod)
 admin.site.register(Expense)
 admin.site.register(ExpenseCategory)
+admin.site.register(Transfer)
 admin.site.register(MaintenanceLog)
 admin.site.register(GlobalSetting)
 admin.site.register(Quote)

@@ -4,12 +4,33 @@ from django.db import models
 from django.db.models import Sum, F, Case, When, IntegerField, Value
 from django.utils import timezone
 from django.conf import settings
+from django.core.cache import cache
 from decimal import Decimal, ROUND_HALF_UP
-from .managers import WorkOrderManager, RawMaterialManager
+from .managers import WorkOrderManager, RawMaterialManager, SpoolManager
+
+GLOBAL_SETTING_CACHE_PREFIX = 'global_setting:'
+APP_VERSION_CACHE_KEY = 'app_global_version'
+
+
+def get_global_setting(key, default):
+    """Return a GlobalSetting Decimal value cached in RAM for 5 minutes."""
+    cache_key = f'{GLOBAL_SETTING_CACHE_PREFIX}{key}'
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return cached
+    setting, _ = GlobalSetting.objects.get_or_create(
+        key=key,
+        defaults={'value': default}
+    )
+    cache.set(cache_key, setting.value, 300)
+    return setting.value
+
 
 def get_app_version():
-    """Returns the current app version string safely."""
-    from decimal import Decimal
+    """Returns the current app version string safely (cached in RAM)."""
+    cached = cache.get(APP_VERSION_CACHE_KEY)
+    if cached is not None:
+        return cached
     try:
         setting, _ = GlobalSetting.objects.get_or_create(
             key='app_last_updated',
@@ -18,13 +39,15 @@ def get_app_version():
         if setting.value is None or str(setting.value).strip() == '':
             setting.value = Decimal('1.0000')
             setting.save(update_fields=['value'])
-        return str(setting.value)
+        version_str = str(setting.value)
+        cache.set(APP_VERSION_CACHE_KEY, version_str, 60)
+        return version_str
     except Exception:
         return '1.0000'
 
+
 def bump_global_version():
     """Update global version counter to signal HTMX clients to refresh."""
-    from decimal import Decimal
     try:
         setting, _ = GlobalSetting.objects.get_or_create(
             key='app_last_updated',
@@ -33,11 +56,15 @@ def bump_global_version():
         current = int(setting.value or 1)
         next_val = Decimal((current + 1) % 900000 + 1)
         GlobalSetting.objects.filter(key='app_last_updated').update(value=next_val)
-        return str(next_val)
+        version_str = str(next_val)
+        cache.delete(f'{GLOBAL_SETTING_CACHE_PREFIX}app_last_updated')
+        cache.set(APP_VERSION_CACHE_KEY, version_str, 60)
+        return version_str
     except Exception:
         try:
             GlobalSetting.objects.filter(key='app_last_updated').delete()
             GlobalSetting.objects.create(key='app_last_updated', value=Decimal('2.0000'))
+            cache.set(APP_VERSION_CACHE_KEY, '2.0000', 60)
             return '2.0000'
         except Exception:
             return '1.0000'
@@ -164,15 +191,22 @@ class Spool(models.Model):
     purchase_link = models.URLField(max_length=512, blank=True, null=True, verbose_name="Link Acquisto")
     is_active = models.BooleanField(default=True, verbose_name="Attiva", db_index=True)
 
+    objects = SpoolManager()
+
     @property
     def remaining_weight(self):
         """Peso (g) basato sulle stampe completate (DONE/FAILED)."""
-        used = self.usages.filter(print_file__status__in=['DONE', 'FAILED']).aggregate(total=Sum('grams_used'))['total'] or Decimal('0.00')
+        if hasattr(self, 'annotated_used_weight'):
+            used = Decimal(str(self.annotated_used_weight or '0.00'))
+        else:
+            used = self.usages.filter(print_file__status__in=['DONE', 'FAILED']).aggregate(total=Sum('grams_used'))['total'] or Decimal('0.00')
         return (Decimal(self.initial_weight_g) + Decimal(str(self.weight_adjustment))) - used
 
     @property
     def pending_weight(self):
         """Peso (g) impegnato per stampe in coda (TODO/PRINTING)."""
+        if hasattr(self, 'annotated_pending_weight'):
+            return Decimal(str(self.annotated_pending_weight or '0.00'))
         return self.usages.filter(print_file__status__in=['TODO', 'PRINTING']).aggregate(total=Sum('grams_used'))['total'] or Decimal('0.00')
 
     @property
@@ -205,6 +239,9 @@ class Spool(models.Model):
         verbose_name = "Bobina"
         verbose_name_plural = "Bobine"
         ordering = ['purchase_date', 'identifier']
+        indexes = [
+            models.Index(fields=['filament', 'is_active'], name='spool_fil_active_idx'),
+        ]
 
 # Modello per i Progetti Master (Ricettario)
 class Project(models.Model):
@@ -363,6 +400,8 @@ class MasterPrintFile(models.Model):
 
     @property
     def total_grams(self):
+        if 'filament_usages' in getattr(self, '_prefetched_objects_cache', {}):
+            return sum((u.grams_used for u in self.filament_usages.all()), Decimal('0.00'))
         return self.filament_usages.aggregate(total=Sum('grams_used'))['total'] or 0.0
 
     def __str__(self):
@@ -429,16 +468,39 @@ class WorkOrder(models.Model):
 
     @property
     def total_print_time(self):
-        total_seconds = self.print_files.aggregate(total=Sum('print_time_seconds'))['total'] or 0
+        if hasattr(self, 'total_print_time_seconds'):
+            total_seconds = self.total_print_time_seconds or 0
+        elif 'print_files' in getattr(self, '_prefetched_objects_cache', {}):
+            total_seconds = sum((pf.print_time_seconds or 0) for pf in self.print_files.all())
+        else:
+            total_seconds = self.print_files.aggregate(total=Sum('print_time_seconds'))['total'] or 0
         return str(datetime.timedelta(seconds=total_seconds))
 
     @property
     def remaining_print_time(self):
-        total_seconds = self.print_files.filter(status__in=['PREPARE', 'TODO']).aggregate(total=Sum('print_time_seconds'))['total'] or 0
+        if hasattr(self, 'remaining_print_time_seconds'):
+            total_seconds = self.remaining_print_time_seconds or 0
+        elif 'print_files' in getattr(self, '_prefetched_objects_cache', {}):
+            total_seconds = sum(
+                (pf.print_time_seconds or 0)
+                for pf in self.print_files.all()
+                if pf.status in ('PREPARE', 'TODO')
+            )
+        else:
+            total_seconds = self.print_files.filter(status__in=['PREPARE', 'TODO']).aggregate(total=Sum('print_time_seconds'))['total'] or 0
         return str(datetime.timedelta(seconds=total_seconds))
 
     @property
     def progress(self):
+        if hasattr(self, 'done_files_count') and hasattr(self, 'total_files_count'):
+            return f"{self.done_files_count}/{self.total_files_count}"
+        if 'print_files' in getattr(self, '_prefetched_objects_cache', {}):
+            files = list(self.print_files.all())
+            total_valid_files = sum(1 for pf in files if pf.status != 'FAILED')
+            if total_valid_files == 0:
+                return "0/0"
+            done_files = sum(1 for pf in files if pf.status == 'DONE')
+            return f"{done_files}/{total_valid_files}"
         total_valid_files = self.print_files.exclude(status='FAILED').count()
         if total_valid_files == 0:
             return "0/0"
@@ -447,6 +509,15 @@ class WorkOrder(models.Model):
 
     @property
     def progress_percentage(self):
+        if hasattr(self, 'progress_percentage_value'):
+            return self.progress_percentage_value
+        if 'print_files' in getattr(self, '_prefetched_objects_cache', {}):
+            files = list(self.print_files.all())
+            total_valid_files = sum(1 for pf in files if pf.status != 'FAILED')
+            if total_valid_files == 0:
+                return 0
+            done_files = sum(1 for pf in files if pf.status == 'DONE')
+            return (done_files * 100) / total_valid_files
         total_valid_files = self.print_files.exclude(status='FAILED').count()
         if total_valid_files == 0:
             return 0
@@ -513,6 +584,41 @@ class WorkOrder(models.Model):
         L'oggetto intero è pronto solo quando TUTTE le parti sono disponibili (collo di bottiglia).
         Se non ci sono parti definite, fa riferimento ai file DONE rispetto ai file totali.
         """
+        wo_prefetched = getattr(self, '_prefetched_objects_cache', {})
+        if 'print_files' in wo_prefetched:
+            all_files = list(self.print_files.all())
+            if not self.project_id:
+                parts = []
+            elif self.project and 'parts' in getattr(self.project, '_prefetched_objects_cache', {}):
+                parts = list(self.project.parts.all())
+            else:
+                parts = None
+
+            if parts is not None:
+                if not parts:
+                    valid_files = [pf for pf in all_files if pf.status != 'FAILED']
+                    if not valid_files:
+                        return 0
+                    done_files = sum(1 for pf in valid_files if pf.status == 'DONE')
+                    if done_files == len(valid_files):
+                        return self.quantity
+                    return int((done_files / len(valid_files)) * self.quantity)
+
+                pieces_by_part = {}
+                for pf in all_files:
+                    if pf.status == 'DONE' and pf.project_part_id is not None:
+                        pieces_by_part[pf.project_part_id] = pieces_by_part.get(pf.project_part_id, 0) + (pf.actual_quantity or 0)
+
+                completed_per_part = []
+                for part in parts:
+                    pieces_needed = part.pieces_per_item or 1
+                    pieces_printed = pieces_by_part.get(part.id, 0)
+                    completed_per_part.append(pieces_printed // pieces_needed)
+
+                if not completed_per_part:
+                    return 0
+                return min(self.quantity, min(completed_per_part))
+
         if not self.project or not self.project.parts.exists():
             # Senza parti: se tutti i file sono DONE, ha prodotto la quantità ordinata
             valid_files = self.print_files.exclude(status='FAILED')
@@ -643,6 +749,10 @@ class WorkOrder(models.Model):
         verbose_name = "Ordine di Lavoro"
         verbose_name_plural = "Ordini di Lavoro"
         ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['status', 'completed_at'], name='wo_status_completed_idx'),
+            models.Index(fields=['status', 'delivery_date'], name='wo_status_delivery_idx'),
+        ]
 
 # Modello per i singoli File di Stampa (.gcode)
 class PrintFile(models.Model):
@@ -685,11 +795,7 @@ class PrintFile(models.Model):
         if not self.print_time_seconds or not self.printer or self.printer.power_consumption <= 0:
             return Decimal('0.00')
 
-        cost_setting, _ = GlobalSetting.objects.get_or_create(
-            key='electricity_cost_kwh',
-            defaults={'value': Decimal('0.25')}
-        )
-        cost_kwh = cost_setting.value
+        cost_kwh = get_global_setting('electricity_cost_kwh', Decimal('0.25'))
 
         hours = Decimal(self.print_time_seconds) / Decimal(3600)
         kwh_used = (Decimal(self.printer.power_consumption) * hours) / Decimal(1000)
@@ -700,11 +806,7 @@ class PrintFile(models.Model):
         if not self.print_time_seconds:
             return Decimal('0.00')
 
-        wear_setting, _ = GlobalSetting.objects.get_or_create(
-            key='wear_tear_coefficient',
-            defaults={'value': Decimal('0.10')}
-        )
-        wear_cost_per_hour = wear_setting.value
+        wear_cost_per_hour = get_global_setting('wear_tear_coefficient', Decimal('0.10'))
 
         hours = Decimal(self.print_time_seconds) / Decimal(3600)
         return (hours * wear_cost_per_hour)
@@ -715,6 +817,8 @@ class PrintFile(models.Model):
 
     @property
     def total_grams_used(self):
+        if 'filament_usages' in getattr(self, '_prefetched_objects_cache', {}):
+            return sum((u.grams_used for u in self.filament_usages.all()), Decimal('0.00'))
         return self.filament_usages.aggregate(total=Sum('grams_used'))['total'] or 0
 
     @property
@@ -731,6 +835,12 @@ class PrintFile(models.Model):
         verbose_name = "File di Stampa"
         verbose_name_plural = "File di Stampa"
         ordering = ['queue_position']
+        indexes = [
+            models.Index(fields=['work_order', 'status'], name='pf_wo_status_idx'),
+            models.Index(fields=['printer', 'status', 'queue_position'], name='pf_printer_status_q_idx'),
+            models.Index(fields=['status', 'created_at'], name='pf_status_created_idx'),
+            models.Index(fields=['created_at'], name='pf_created_at_idx'),
+        ]
 
 # Modello per i Metodi di Pagamento
 class PaymentMethod(models.Model):
@@ -889,6 +999,10 @@ class StockItem(models.Model):
         verbose_name = "Oggetto a Magazzino"
         verbose_name_plural = "Oggetti a Magazzino"
         ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['status', 'sold_at'], name='si_status_sold_at_idx'),
+            models.Index(fields=['status', 'created_at'], name='si_status_created_idx'),
+        ]
 
 
 def get_next_custom_id(year=None):
@@ -948,6 +1062,42 @@ class Expense(models.Model):
         verbose_name = "Spesa"
         verbose_name_plural = "Spese"
         ordering = ['-expense_date']
+        indexes = [
+            models.Index(fields=['expense_date'], name='exp_date_idx'),
+        ]
+
+class Transfer(models.Model):
+    source = models.ForeignKey(
+        PaymentMethod,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='outgoing_transfers',
+        verbose_name="Da Conto"
+    )
+    destination = models.ForeignKey(
+        PaymentMethod,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='incoming_transfers',
+        verbose_name="A Conto"
+    )
+    amount = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Importo (€)")
+    transfer_date = models.DateField(default=timezone.localdate, verbose_name="Data Trasferimento")
+    notes = models.TextField(blank=True, verbose_name="Note")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="Creato il")
+
+    def __str__(self):
+        return f"{self.source or '?'} → {self.destination or '?'} - {self.amount}€ ({self.transfer_date})"
+
+    class Meta:
+        verbose_name = "Trasferimento"
+        verbose_name_plural = "Trasferimenti"
+        ordering = ['-transfer_date', '-id']
+        indexes = [
+            models.Index(fields=['transfer_date'], name='transfer_date_idx'),
+        ]
 
 class MaintenanceLog(models.Model):
     printer = models.ForeignKey(Printer, on_delete=models.CASCADE, related_name='maintenance_logs', verbose_name="Stampante")
@@ -967,6 +1117,20 @@ class MaintenanceLog(models.Model):
 class GlobalSetting(models.Model):
     key = models.CharField(max_length=100, unique=True, verbose_name="Chiave Impostazione")
     value = models.DecimalField(max_digits=10, decimal_places=4, verbose_name="Valore")
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        cache.delete(f'{GLOBAL_SETTING_CACHE_PREFIX}{self.key}')
+        if self.key == 'app_last_updated':
+            cache.delete(APP_VERSION_CACHE_KEY)
+
+    def delete(self, *args, **kwargs):
+        key = self.key
+        res = super().delete(*args, **kwargs)
+        cache.delete(f'{GLOBAL_SETTING_CACHE_PREFIX}{key}')
+        if key == 'app_last_updated':
+            cache.delete(APP_VERSION_CACHE_KEY)
+        return res
 
     def __str__(self):
         return self.key
@@ -1001,6 +1165,9 @@ class Notification(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['is_read', 'created_at'], name='notif_read_created_idx'),
+        ]
 
 
 # Modelli per la gestione delle Materie Prime (Magazzino e associazione con oggetti/ordini)

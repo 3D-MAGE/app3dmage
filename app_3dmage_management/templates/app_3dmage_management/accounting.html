@@ -24,15 +24,23 @@
 <div class="content-wrapper pt-4">
     <!-- Cassa (ora NON sticky per evitare jitter) -->
     <div class="cassa-section mb-4">
-        <div class="d-flex align-items-baseline mb-3">
+        <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
             <h3 class="text-white mb-0">Cassa</h3>
-            <span class="cassa-total ms-3">(TOTALE: {{ total_cash|floatformat:2 }}€)</span>
+            <span class="cassa-total ms-1">(TOTALE: {{ total_cash|floatformat:2 }}€)</span>
+            {% if payment_method_filter %}
+            <a href="{% url 'accounting_dashboard' %}{% if clear_payment_method_qs %}?{{ clear_payment_method_qs }}{% endif %}" class="badge rounded-pill text-bg-warning text-dark text-decoration-none ms-2 py-1 px-2">
+                <i class="bi bi-x-circle me-1"></i>Mostra tutti i conti
+            </a>
+            {% endif %}
         </div>
         <div class="row g-3">
             {% for method in payment_methods %}
             <div class="col-lg-4 col-md-6">
-                <div class="card bg-dark-card p-3 payment-method-card" style="cursor: pointer;" data-bs-toggle="modal" data-bs-target="#correctBalanceModal" data-method-id="{{ method.id }}" data-method-name="{{ method.name }}" data-method-balance="{{ method.balance|floatformat:2 }}">
-                    <div class="d-flex justify-content-between">
+                <div class="card bg-dark-card p-3 payment-method-card position-relative{% if method.is_selected %} payment-method-card-active{% endif %}">
+                    <a href="{% url 'accounting_dashboard' %}{% if method.filter_qs %}?{{ method.filter_qs }}{% endif %}"
+                       class="stretched-link text-decoration-none"
+                       title="{% if method.is_selected %}Rimuovi filtro {{ method.name }}{% else %}Filtra movimenti per {{ method.name }}{% endif %}"></a>
+                    <div class="d-flex justify-content-between align-items-center">
                         <span>
                             {% if "ontanti" in method.name|lower %}
                                 <i class="bi bi-cash-stack me-2"></i>
@@ -46,8 +54,24 @@
                                 <i class="bi bi-credit-card-2-front me-2"></i>
                             {% endif %}
                             {{ method.name }}
+                            {% if method.is_selected %}
+                                <i class="bi bi-funnel-fill text-primary-custom ms-1" title="Filtro attivo"></i>
+                            {% endif %}
                         </span>
-                        <strong class="text-primary-custom">{{ method.balance|floatformat:2 }}€</strong>
+                        <div class="d-flex align-items-center">
+                            <strong class="text-primary-custom">{{ method.balance|floatformat:2 }}€</strong>
+                            <button type="button"
+                                    class="btn btn-sm btn-link p-1 ms-2 position-relative z-2 edit-balance-btn"
+                                    data-bs-toggle="modal"
+                                    data-bs-target="#correctBalanceModal"
+                                    data-method-id="{{ method.id }}"
+                                    data-method-name="{{ method.name }}"
+                                    data-method-balance="{{ method.balance|floatformat:2 }}"
+                                    title="Modifica saldo {{ method.name }}"
+                                    aria-label="Modifica saldo {{ method.name }}">
+                                <i class="bi bi-pencil-square"></i>
+                            </button>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -59,6 +83,7 @@
 <div class="card bg-dark-card mb-4 sticky-top-filters">
     <div class="card-body">
         <form method="get" action="{% url 'accounting_dashboard' %}" class="row g-3 align-items-end">
+            <input type="hidden" name="tab" value="{{ active_tab }}">
             <div class="col-md-3">
                 <label for="q" class="form-label">Cerca per Descrizione/Note</label>
                 <input type="text" class="form-control form-control-sm" name="q" id="q" value="{{ search_query|default:'' }}">
@@ -85,7 +110,7 @@
             <div class="col-md-1">
                 <label for="year" class="form-label">Anno</label>
                 <select class="form-select form-select-sm" name="year" id="year">
-                    <option value="">Tutti</option>
+                    <option value="all" {% if year_filter == 'all' %}selected{% endif %}>Tutti</option>
                     {% for y in available_years %}
                         <option value="{{ y }}" {% if y|stringformat:"s" == year_filter %}selected{% endif %}>{{ y }}</option>
                     {% endfor %}
@@ -101,68 +126,276 @@
     </div>
 </div>
 
-<div class="row g-4">
-    <!-- Tabella Entrate -->
-    <div class="col-lg-6">
-        <h4 class="text-white mb-3">Dettaglio Entrate</h4>
-        <div class="card bg-dark-card rounded-3 overflow-hidden">
-            <div class="table-responsive" style="max-height: 500px;">
-                <table class="table table-dark table-sm table-hover mb-0 table-sticky-header-custom">
-                    <thead>
-                        <tr>
-                            <th class="px-3">Data</th>
-                            <th class="px-3">Oggetto</th>
-                            <th class="px-3">Venduto a</th>
-                            <th class="px-3">Note</th>
-                            <th class="text-end px-3">Importo</th>
+<!-- Layout A: Schede a tutta larghezza -->
+<div id="accounting-movements-container">
+    <ul class="nav nav-pills accounting-tabs gap-2 mb-3 align-items-center flex-wrap" role="tablist">
+        <li class="nav-item" role="presentation">
+            <a class="nav-link {% if active_tab == 'all' %}active{% endif %}" href="?{{ tab_all_qs }}">
+                <i class="bi bi-list-ul me-1"></i>Tutti i Movimenti
+                <span class="badge ms-1 {% if active_tab == 'all' %}bg-dark text-warning{% else %}bg-secondary{% endif %}">{{ all_movements_count }}</span>
+            </a>
+        </li>
+        <li class="nav-item" role="presentation">
+            <a class="nav-link {% if active_tab == 'income' %}active{% endif %}" href="?{{ tab_income_qs }}">
+                <i class="bi bi-arrow-down-left-circle me-1"></i>Entrate
+                <span class="badge ms-1 {% if active_tab == 'income' %}bg-dark text-warning{% else %}bg-secondary{% endif %}">{{ income_count }}</span>
+            </a>
+        </li>
+        <li class="nav-item" role="presentation">
+            <a class="nav-link {% if active_tab == 'expenses' %}active{% endif %}" href="?{{ tab_expenses_qs }}">
+                <i class="bi bi-arrow-up-right-circle me-1"></i>Uscite
+                <span class="badge ms-1 {% if active_tab == 'expenses' %}bg-dark text-warning{% else %}bg-secondary{% endif %}">{{ expenses_count }}</span>
+            </a>
+        </li>
+        <li class="nav-item" role="presentation">
+            <a class="nav-link {% if active_tab == 'transfers' %}active{% endif %}" href="?{{ tab_transfers_qs }}">
+                <i class="bi bi-arrow-left-right me-1"></i>Trasferimenti
+                <span class="badge ms-1 {% if active_tab == 'transfers' %}bg-dark text-warning{% else %}bg-secondary{% endif %}">{{ transfers_count }}</span>
+            </a>
+        </li>
+        {% if active_tab == 'transfers' or transfers_count > 0 %}
+        <li class="ms-auto d-none d-md-block">
+            <span class="small text-white-50" title="Giroconti interni: non alterano il profitto">
+                <i class="bi bi-arrow-left-right text-warning me-1"></i>Totale trasferito: <strong class="text-warning">{{ total_transfers|floatformat:2 }}€</strong>
+            </span>
+        </li>
+        {% endif %}
+    </ul>
+
+    <div class="card bg-dark-card rounded-3 overflow-hidden">
+        <div class="table-responsive" style="max-height: 620px;">
+            <table class="table table-dark table-sm table-hover align-middle mb-0 table-sticky-header-custom">
+                {% if active_tab == 'all' %}
+                <thead>
+                    <tr>
+                        <th class="px-3">Data</th>
+                        <th class="px-3">Tipo</th>
+                        <th class="px-3">Descrizione / Dettaglio</th>
+                        <th class="px-3">Conto / Metodo</th>
+                        <th class="px-3">Note</th>
+                        <th class="text-end px-3">Importo</th>
+                    </tr>
+                </thead>
+                <tbody id="all-movements-table">
+                    {% for mov in all_movements %}
+                        {% if mov.type == 'income' %}
+                        <tr class="clickable-row" data-action="reverse" data-id="{{ mov.id }}" data-name="{{ mov.title }}" title="Clicca per annullare la vendita">
+                            <td class="px-3 text-nowrap">{{ mov.date|date:"d/m/y"|default:"-" }}</td>
+                            <td class="px-3 text-nowrap"><span class="badge bg-success-subtle text-success border border-success-subtle">Entrata</span></td>
+                            <td class="px-3">
+                                <span class="fw-semibold">{{ mov.title }}</span>
+                                {% if mov.subtitle %}<small class="text-muted ms-2">({{ mov.subtitle }})</small>{% endif %}
+                            </td>
+                            <td class="px-3 text-nowrap"><span class="badge bg-secondary bg-opacity-50">{{ mov.payment_method_name }}</span></td>
+                            <td class="px-3"><small title="{{ mov.notes|default:'' }}">{{ mov.notes|truncatechars:80|default:"-" }}</small></td>
+                            <td class="text-end text-success fw-semibold px-3 text-nowrap">+{{ mov.amount|floatformat:2 }}€</td>
                         </tr>
-                    </thead>
-                    <tbody id="income-table">
-                        {% for item in income_items %}
-                        <tr class="clickable-row" data-action="reverse" data-id="{{ item.id }}" data-name="{{ item.name }}" title="Clicca per annullare la vendita">
-                            <td class="px-3">{{ item.sold_at|date:"d/m/y" }}</td>
-                            <td class="px-3">{{ item.name }}</td>
-                            <td class="px-3"><small>{{ item.sold_to|default:"-" }}</small></td>
-                            <td class="px-3"><small>{{ item.notes|truncatechars:30|default:"-" }}</small></td>
-                            <td class="text-end text-success px-3">{{ item.annotated_net_revenue|floatformat:2 }}€</td>
+                        {% elif mov.type == 'expense' %}
+                        <tr class="clickable-row" data-action="edit-expense" data-id="{{ mov.id }}" title="Clicca per modificare/eliminare la spesa">
+                            <td class="px-3 text-nowrap">{{ mov.date|date:"d/m/y"|default:"-" }}</td>
+                            <td class="px-3 text-nowrap"><span class="badge bg-danger-subtle text-danger border border-danger-subtle">Uscita</span></td>
+                            <td class="px-3">
+                                <span class="fw-semibold">{{ mov.title }}</span>
+                                {% if mov.category_name %}<span class="badge bg-dark border border-secondary text-light ms-2">{{ mov.category_name }}</span>{% endif %}
+                            </td>
+                            <td class="px-3 text-nowrap"><span class="badge bg-secondary bg-opacity-50">{{ mov.payment_method_name }}</span></td>
+                            <td class="px-3"><small title="{{ mov.notes|default:'' }}">{{ mov.notes|truncatechars:80|default:"-" }}</small></td>
+                            <td class="text-end text-danger fw-semibold px-3 text-nowrap">-{{ mov.amount|floatformat:2 }}€</td>
                         </tr>
-                        {% empty %}
-                        <tr><td colspan="5" class="text-center text-muted py-4">Nessuna entrata registrata per i filtri selezionati.</td></tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
-            </div>
+                        {% elif mov.type == 'transfer' %}
+                        <tr class="clickable-row" data-action="edit-transfer" data-id="{{ mov.id }}" title="Clicca per modificare/eliminare il trasferimento">
+                            <td class="px-3 text-nowrap">{{ mov.date|date:"d/m/y"|default:"-" }}</td>
+                            <td class="px-3 text-nowrap"><span class="badge bg-warning-subtle text-warning border border-warning-subtle">Trasferimento</span></td>
+                            <td class="px-3">
+                                <span class="fw-semibold">{{ mov.source_name }}</span>
+                                <i class="bi bi-arrow-right text-warning mx-1"></i>
+                                <span class="fw-semibold">{{ mov.destination_name }}</span>
+                            </td>
+                            <td class="px-3 text-nowrap"><span class="badge bg-secondary bg-opacity-50">{{ mov.source_name }} → {{ mov.destination_name }}</span></td>
+                            <td class="px-3"><small title="{{ mov.notes|default:'' }}">{{ mov.notes|truncatechars:80|default:"-" }}</small></td>
+                            {% if mov.direction == 'transfer_out' %}
+                            <td class="text-end text-warning fw-semibold px-3 text-nowrap">-{{ mov.amount|floatformat:2 }}€</td>
+                            {% elif mov.direction == 'transfer_in' %}
+                            <td class="text-end text-info fw-semibold px-3 text-nowrap">+{{ mov.amount|floatformat:2 }}€</td>
+                            {% else %}
+                            <td class="text-end text-warning fw-semibold px-3 text-nowrap">⇄ {{ mov.amount|floatformat:2 }}€</td>
+                            {% endif %}
+                        </tr>
+                        {% endif %}
+                    {% empty %}
+                    <tr><td colspan="6" class="text-center text-muted py-4">Nessun movimento registrato per i filtri selezionati.</td></tr>
+                    {% endfor %}
+                </tbody>
+
+                {% elif active_tab == 'income' %}
+                <thead>
+                    <tr>
+                        <th class="px-3">Data</th>
+                        <th class="px-3">Oggetto</th>
+                        <th class="px-3">Venduto a</th>
+                        <th class="px-3">Metodo Pagamento</th>
+                        <th class="px-3">Note</th>
+                        <th class="text-end px-3">Importo Netto</th>
+                    </tr>
+                </thead>
+                <tbody id="income-table">
+                    {% for item in income_items %}
+                    <tr class="clickable-row" data-action="reverse" data-id="{{ item.id }}" data-name="{{ item.name }}" title="Clicca per annullare la vendita">
+                        <td class="px-3 text-nowrap">{{ item.sold_at|date:"d/m/y" }}</td>
+                        <td class="px-3 fw-semibold">{{ item.name }}</td>
+                        <td class="px-3"><small>{{ item.sold_to|default:"-" }}</small></td>
+                        <td class="px-3 text-nowrap"><span class="badge bg-secondary bg-opacity-50">{{ item.payment_method.name|default:"-" }}</span></td>
+                        <td class="px-3"><small title="{{ item.notes|default:'' }}">{{ item.notes|truncatechars:100|default:"-" }}</small></td>
+                        <td class="text-end text-success fw-semibold px-3 text-nowrap">{{ item.annotated_net_revenue|floatformat:2 }}€</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="6" class="text-center text-muted py-4">Nessuna entrata registrata per i filtri selezionati.</td></tr>
+                    {% endfor %}
+                </tbody>
+
+                {% elif active_tab == 'expenses' %}
+                <thead>
+                    <tr>
+                        <th class="px-3">Data</th>
+                        <th class="px-3">Descrizione</th>
+                        <th class="px-3">Categoria</th>
+                        <th class="px-3">Metodo Pagamento</th>
+                        <th class="px-3">Note</th>
+                        <th class="text-end px-3">Importo</th>
+                    </tr>
+                </thead>
+                <tbody id="expenses-table">
+                    {% for expense in expenses %}
+                    <tr class="clickable-row" data-action="edit-expense" data-id="{{ expense.id }}" title="Clicca per modificare/eliminare la spesa">
+                        <td class="px-3 text-nowrap">{{ expense.expense_date|date:"d/m/y" }}</td>
+                        <td class="px-3 fw-semibold">{{ expense.description }}</td>
+                        <td class="px-3 text-nowrap">
+                            {% if expense.category %}
+                                <span class="badge bg-dark border border-secondary text-light">{{ expense.category.name }}</span>
+                            {% else %}
+                                <span class="text-muted">-</span>
+                            {% endif %}
+                        </td>
+                        <td class="px-3 text-nowrap"><span class="badge bg-secondary bg-opacity-50">{{ expense.payment_method.name|default:"-" }}</span></td>
+                        <td class="px-3"><small title="{{ expense.notes|default:'' }}">{{ expense.notes|truncatechars:100|default:"-" }}</small></td>
+                        <td class="text-end text-danger fw-semibold px-3 text-nowrap">{{ expense.amount|floatformat:2 }}€</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="6" class="text-center text-muted py-4">Nessuna uscita registrata per i filtri selezionati.</td></tr>
+                    {% endfor %}
+                </tbody>
+
+                {% elif active_tab == 'transfers' %}
+                <thead>
+                    <tr>
+                        <th class="px-3">Data</th>
+                        <th class="px-3">Da Conto</th>
+                        <th class="px-3">A Conto</th>
+                        <th class="px-3">Note</th>
+                        <th class="text-end px-3">Importo</th>
+                    </tr>
+                </thead>
+                <tbody id="transfers-table">
+                    {% for tr in transfers %}
+                    <tr class="clickable-row" data-action="edit-transfer" data-id="{{ tr.id }}" title="Clicca per modificare/eliminare il trasferimento">
+                        <td class="px-3 text-nowrap">{{ tr.transfer_date|date:"d/m/y" }}</td>
+                        <td class="px-3 text-nowrap"><span class="badge bg-secondary bg-opacity-50">{{ tr.source.name|default:"-" }}</span></td>
+                        <td class="px-3 text-nowrap">
+                            <i class="bi bi-arrow-right text-warning me-2"></i>
+                            <span class="badge bg-secondary bg-opacity-50">{{ tr.destination.name|default:"-" }}</span>
+                        </td>
+                        <td class="px-3"><small title="{{ tr.notes|default:'' }}">{{ tr.notes|truncatechars:100|default:"-" }}</small></td>
+                        <td class="text-end text-warning fw-semibold px-3 text-nowrap">{{ tr.amount|floatformat:2 }}€</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="5" class="text-center text-muted py-4">Nessun trasferimento registrato per i filtri selezionati.</td></tr>
+                    {% endfor %}
+                </tbody>
+                {% endif %}
+            </table>
         </div>
-    </div>
-    <!-- Tabella Uscite -->
-    <div class="col-lg-6">
-        <h4 class="text-white mb-3">Dettaglio Uscite</h4>
-        <div class="card bg-dark-card rounded-3 overflow-hidden">
-            <div class="table-responsive" style="max-height: 500px;">
-                <table class="table table-dark table-sm table-hover mb-0 table-sticky-header-custom">
-                    <thead>
-                        <tr>
-                            <th class="px-3">Data</th>
-                            <th class="px-3">Descrizione</th>
-                            <th class="px-3">Note</th>
-                            <th class="text-end px-3">Importo</th>
-                        </tr>
-                    </thead>
-                    <tbody id="expenses-table">
-                        {% for expense in expenses %}
-                        <tr class="clickable-row" data-action="edit-expense" data-id="{{ expense.id }}" title="Clicca per modificare/eliminare la spesa">
-                            <td class="px-3">{{ expense.expense_date|date:"d/m/y" }}</td>
-                            <td class="px-3">{{ expense.description }}</td>
-                            <td class="px-3"><small>{{ expense.notes|truncatechars:30|default:"-" }}</small></td>
-                            <td class="text-end text-danger px-3">{{ expense.amount|floatformat:2 }}€</td>
-                        </tr>
-                        {% empty %}
-                        <tr><td colspan="4" class="text-center text-muted py-4">Nessuna uscita registrata per i filtri selezionati.</td></tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
-            </div>
+
+        {% if active_tab == 'all' and all_movements.has_other_pages %}
+        <div class="border-top border-secondary py-2 px-3">
+            <nav aria-label="Paginazione movimenti">
+                <ul class="pagination pagination-sm justify-content-center mb-0">
+                    {% if all_movements.has_previous %}
+                    <li class="page-item">
+                        <a class="page-link bg-dark text-light border-secondary" href="?all_page={{ all_movements.previous_page_number }}{% if all_page_querystring %}&{{ all_page_querystring }}{% endif %}">&laquo; Prec.</a>
+                    </li>
+                    {% endif %}
+                    <li class="page-item disabled">
+                        <span class="page-link bg-dark text-white-50 border-secondary">Pag. {{ all_movements.number }}/{{ all_movements.paginator.num_pages }} ({{ all_movements.paginator.count }})</span>
+                    </li>
+                    {% if all_movements.has_next %}
+                    <li class="page-item">
+                        <a class="page-link bg-dark text-light border-secondary" href="?all_page={{ all_movements.next_page_number }}{% if all_page_querystring %}&{{ all_page_querystring }}{% endif %}">Succ. &raquo;</a>
+                    </li>
+                    {% endif %}
+                </ul>
+            </nav>
         </div>
+        {% elif active_tab == 'income' and income_items.has_other_pages %}
+        <div class="border-top border-secondary py-2 px-3">
+            <nav aria-label="Paginazione entrate">
+                <ul class="pagination pagination-sm justify-content-center mb-0">
+                    {% if income_items.has_previous %}
+                    <li class="page-item">
+                        <a class="page-link bg-dark text-light border-secondary" href="?income_page={{ income_items.previous_page_number }}{% if income_page_querystring %}&{{ income_page_querystring }}{% endif %}">&laquo; Prec.</a>
+                    </li>
+                    {% endif %}
+                    <li class="page-item disabled">
+                        <span class="page-link bg-dark text-white-50 border-secondary">Pag. {{ income_items.number }}/{{ income_items.paginator.num_pages }} ({{ income_items.paginator.count }})</span>
+                    </li>
+                    {% if income_items.has_next %}
+                    <li class="page-item">
+                        <a class="page-link bg-dark text-light border-secondary" href="?income_page={{ income_items.next_page_number }}{% if income_page_querystring %}&{{ income_page_querystring }}{% endif %}">Succ. &raquo;</a>
+                    </li>
+                    {% endif %}
+                </ul>
+            </nav>
+        </div>
+        {% elif active_tab == 'expenses' and expenses.has_other_pages %}
+        <div class="border-top border-secondary py-2 px-3">
+            <nav aria-label="Paginazione uscite">
+                <ul class="pagination pagination-sm justify-content-center mb-0">
+                    {% if expenses.has_previous %}
+                    <li class="page-item">
+                        <a class="page-link bg-dark text-light border-secondary" href="?expense_page={{ expenses.previous_page_number }}{% if expense_page_querystring %}&{{ expense_page_querystring }}{% endif %}">&laquo; Prec.</a>
+                    </li>
+                    {% endif %}
+                    <li class="page-item disabled">
+                        <span class="page-link bg-dark text-white-50 border-secondary">Pag. {{ expenses.number }}/{{ expenses.paginator.num_pages }} ({{ expenses.paginator.count }})</span>
+                    </li>
+                    {% if expenses.has_next %}
+                    <li class="page-item">
+                        <a class="page-link bg-dark text-light border-secondary" href="?expense_page={{ expenses.next_page_number }}{% if expense_page_querystring %}&{{ expense_page_querystring }}{% endif %}">Succ. &raquo;</a>
+                    </li>
+                    {% endif %}
+                </ul>
+            </nav>
+        </div>
+        {% elif active_tab == 'transfers' and transfers.has_other_pages %}
+        <div class="border-top border-secondary py-2 px-3">
+            <nav aria-label="Paginazione trasferimenti">
+                <ul class="pagination pagination-sm justify-content-center mb-0">
+                    {% if transfers.has_previous %}
+                    <li class="page-item">
+                        <a class="page-link bg-dark text-light border-secondary" href="?transfer_page={{ transfers.previous_page_number }}{% if transfer_page_querystring %}&{{ transfer_page_querystring }}{% endif %}">&laquo; Prec.</a>
+                    </li>
+                    {% endif %}
+                    <li class="page-item disabled">
+                        <span class="page-link bg-dark text-white-50 border-secondary">Pag. {{ transfers.number }}/{{ transfers.paginator.num_pages }} ({{ transfers.paginator.count }})</span>
+                    </li>
+                    {% if transfers.has_next %}
+                    <li class="page-item">
+                        <a class="page-link bg-dark text-light border-secondary" href="?transfer_page={{ transfers.next_page_number }}{% if transfer_page_querystring %}&{{ transfer_page_querystring }}{% endif %}">Succ. &raquo;</a>
+                    </li>
+                    {% endif %}
+                </ul>
+            </nav>
+        </div>
+        {% endif %}
     </div>
 </div>
 
@@ -196,7 +429,14 @@
 <div class="modal fade" id="addExpenseModal" tabindex="-1"><div class="modal-dialog modal-dialog-centered"><div class="modal-content bg-dark-card text-white"><div class="modal-header border-secondary"><h5 class="modal-title">Aggiungi Nuova Spesa</h5></div><form action="{% url 'add_expense' %}" method="post"><div class="modal-body">{% csrf_token %}{{ expense_form.as_p }}</div><div class="modal-footer border-secondary"><button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annulla</button><button type="submit" class="btn btn-primary-custom">Salva Spesa</button></div></form></div></div></div>
 
 <!-- Modal Trasferimento Fondi -->
-<div class="modal fade" id="transferModal" tabindex="-1"><div class="modal-dialog modal-dialog-centered"><div class="modal-content bg-dark-card text-white"><div class="modal-header border-secondary"><h5 class="modal-title">Trasferimento Fondi</h5></div><form action="{% url 'transfer_funds' %}" method="post"><div class="modal-body">{% csrf_token %}{{ transfer_form.as_p }}</div><div class="modal-footer border-secondary"><button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annulla</button><button type="submit" class="btn btn-primary-custom">Esegui</button></div></form></div></div></div>
+<div class="modal fade" id="transferModal" tabindex="-1"><div class="modal-dialog modal-dialog-centered"><div class="modal-content bg-dark-card text-white"><div class="modal-header border-secondary"><h5 class="modal-title">Trasferimento Fondi</h5></div><form id="addTransferForm" action="{% url 'transfer_funds' %}" method="post"><div class="modal-body">{% csrf_token %}{{ transfer_form.as_p }}</div><div class="modal-footer border-secondary"><button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annulla</button><button type="submit" class="btn btn-primary-custom">Esegui</button></div></form></div></div></div>
+
+<!-- Modal Modifica/Elimina Trasferimento -->
+<div class="modal fade" id="editTransferModal" tabindex="-1"><div class="modal-dialog modal-dialog-centered"><div class="modal-content bg-dark-card text-white">
+    <div class="modal-header border-secondary"><h5 class="modal-title">Modifica Trasferimento</h5></div>
+    <form id="editTransferForm" method="post"><div class="modal-body">{% csrf_token %}{{ transfer_form.as_p }}</div>
+    <div class="modal-footer border-secondary"><button type="button" class="btn btn-danger me-auto" id="deleteTransferBtn">Elimina</button><button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annulla</button><button type="submit" class="btn btn-primary-custom">Salva</button></div></form>
+</div></div></div>
 
 <!-- Modal Correzione Saldo -->
 <div class="modal fade" id="correctBalanceModal" tabindex="-1"><div class="modal-dialog modal-dialog-centered"><div class="modal-content bg-dark-card text-white"><div class="modal-header border-secondary"><h5 class="modal-title" id="correctBalanceModalLabel">Modifica Saldo</h5></div><form id="correctBalanceForm" method="post"><div class="modal-body">{% csrf_token %}{{ correct_balance_form.as_p }}</div><div class="modal-footer border-secondary"><button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Annulla</button><button type="submit" class="btn btn-primary-custom">Salva</button></div></form></div></div></div>
