@@ -1,5 +1,8 @@
 from decimal import Decimal
+from django.contrib import messages
+from django.core.cache import cache
 from django.shortcuts import render, redirect, get_object_or_404
+from django.urls import reverse
 from django.http import JsonResponse
 from django.views.decorators.http import require_POST
 from django.contrib.auth.decorators import login_required
@@ -14,8 +17,11 @@ from ..models import (
 )
 from ..forms import (
     PrinterForm, PlateForm, CategoryForm, PaymentMethodForm,
-    ExpenseCategoryForm, MaintenanceLogForm, GeneralSettingsForm
+    ExpenseCategoryForm, MaintenanceLogForm, GeneralSettingsForm,
+    NotificationSettingsForm
 )
+from ..utils import invalidate_navbar_badges_cache
+from .notifications import get_notification_settings, generate_smart_alerts
 
 @login_required
 def settings_dashboard(request):
@@ -95,6 +101,15 @@ def settings_dashboard(request):
         'electricity_cost': electricity_cost_obj.value,
         'wear_tear_coefficient': wear_tear_obj.value
     }
+    notif_cfg = get_notification_settings()
+    notif_initial_data = {
+        'notif_enable_notes': notif_cfg['enable_notes'],
+        'notif_enable_orders': notif_cfg['enable_orders'],
+        'notif_enable_spools': notif_cfg['enable_spools'],
+        'notif_spool_threshold_g': notif_cfg['spool_threshold_g'],
+        'notif_enable_raw_materials': notif_cfg['enable_raw_materials'],
+        'notif_raw_materials_active_only': notif_cfg['raw_materials_active_only'],
+    }
 
     context = {
         'printers': printers,
@@ -108,6 +123,7 @@ def settings_dashboard(request):
         'expense_category_form': ExpenseCategoryForm(),
         'maintenance_form': MaintenanceLogForm(),
         'general_settings_form': GeneralSettingsForm(initial=initial_data),
+        'notification_settings_form': NotificationSettingsForm(initial=notif_initial_data),
         'page_title': 'Impostazioni',
         'available_years': available_years,
         'selected_year': int(year_filter) if year_filter.isdigit() else None,
@@ -148,6 +164,34 @@ def update_general_settings(request):
             defaults={'value': form.cleaned_data['wear_tear_coefficient']}
         )
     return redirect('settings_dashboard')
+
+
+@require_POST
+@login_required
+def update_notification_settings(request):
+    form = NotificationSettingsForm(request.POST)
+    if form.is_valid():
+        bool_keys = [
+            'notif_enable_notes',
+            'notif_enable_orders',
+            'notif_enable_spools',
+            'notif_enable_raw_materials',
+            'notif_raw_materials_active_only',
+        ]
+        for key in bool_keys:
+            GlobalSetting.objects.update_or_create(
+                key=key,
+                defaults={'value': Decimal('1') if form.cleaned_data[key] else Decimal('0')}
+            )
+        GlobalSetting.objects.update_or_create(
+            key='notif_spool_threshold_g',
+            defaults={'value': Decimal(form.cleaned_data['notif_spool_threshold_g'])}
+        )
+        cache.delete('smart_alerts_last_run')
+        generate_smart_alerts(force=True)
+        invalidate_navbar_badges_cache()
+        messages.success(request, "Impostazioni notifiche aggiornate.")
+    return redirect(f"{reverse('settings_dashboard')}#notifications")
 
 
 # --- Viste per AGGIUNGERE ---

@@ -97,6 +97,46 @@ function startLockHeartbeat(model, id) {
 }
 
 // --- Gestione Notifiche Globali ---
+function escapeNotificationHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function markNotificationAsRead(id) {
+    fetch(`/api/notifications/${id}/read/`, {
+        method: 'POST',
+        headers: {
+            'X-CSRFToken': getCookie('csrftoken'),
+        },
+        keepalive: true,
+    }).catch(() => {});
+}
+
+async function dismissDropdownNotification(e, id) {
+    if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+    }
+    try {
+        const res = await fetch(`/api/notifications/${id}/delete/`, {
+            method: 'POST',
+            headers: {
+                'X-CSRFToken': getCookie('csrftoken'),
+                'Content-Type': 'application/json'
+            }
+        });
+        if (res.ok) {
+            fetchNotifications();
+        }
+    } catch (err) {
+        console.error('Errore dismissDropdownNotification:', err);
+    }
+}
+
 async function fetchNotifications() {
     const badge = document.getElementById('notificationsBadge');
     const list = document.getElementById('notificationsList');
@@ -129,18 +169,23 @@ async function fetchNotifications() {
                     iconBg = 'bg-success bg-opacity-25';
                 }
 
-                const link = n.related_url ? n.related_url : '#';
+                const link = n.related_url ? escapeNotificationHtml(n.related_url) : '#';
+                const safeMsg = escapeNotificationHtml(n.message);
+                const safeTime = n.time_ago ? escapeNotificationHtml(n.time_ago) : '';
                 return `
-                    <li class="px-3 py-2 border-bottom border-secondary border-opacity-25 list-group-item bg-transparent text-light">
-                        <a href="${link}" class="text-decoration-none text-light d-flex align-items-start gap-2">
+                    <li class="px-3 py-2 border-bottom border-secondary border-opacity-25 list-group-item bg-transparent text-light d-flex align-items-start gap-2">
+                        <a href="${link}" onclick="markNotificationAsRead(${n.id})" class="text-decoration-none text-light d-flex align-items-start gap-2 flex-grow-1 overflow-hidden">
                             <span class="badge rounded-circle p-2 ${iconBg} mt-1 flex-shrink-0">
                                 <i class="bi ${icon} fs-6"></i>
                             </span>
                             <div class="flex-grow-1 overflow-hidden">
-                                <div class="small fw-semibold text-white text-break">${n.message}</div>
-                                ${n.time_ago ? `<div class="text-white-50 small mt-1" style="font-size: 0.75rem;"><i class="bi bi-clock me-1"></i>${n.time_ago}</div>` : ''}
+                                <div class="small fw-semibold text-white text-break">${safeMsg}</div>
+                                ${safeTime ? `<div class="text-white-50 small mt-1" style="font-size: 0.75rem;"><i class="bi bi-clock me-1"></i>${safeTime}</div>` : ''}
                             </div>
                         </a>
+                        <button type="button" class="btn btn-sm btn-link text-white-50 p-0 ms-1 flex-shrink-0" onclick="dismissDropdownNotification(event, ${n.id})" title="Ignora notifica" aria-label="Ignora notifica">
+                            <i class="bi bi-x-lg"></i>
+                        </button>
                     </li>
                 `;
             }).join('');

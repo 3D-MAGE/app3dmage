@@ -435,6 +435,40 @@ class GeneralSettingsForm(forms.Form):
         widget=forms.NumberInput(attrs={'class': 'form-control', 'step': '0.0001'})
     )
 
+class NotificationSettingsForm(forms.Form):
+    notif_enable_notes = forms.BooleanField(
+        label="Promemoria e Note (scadute o per oggi)",
+        required=False,
+        widget=forms.CheckboxInput(attrs={'class': 'form-check-input', 'role': 'switch'})
+    )
+    notif_enable_orders = forms.BooleanField(
+        label="Ordini di lavoro in ritardo sulla consegna",
+        required=False,
+        widget=forms.CheckboxInput(attrs={'class': 'form-check-input', 'role': 'switch'})
+    )
+    notif_enable_spools = forms.BooleanField(
+        label="Riepilogo bobine sotto soglia o esaurite",
+        required=False,
+        widget=forms.CheckboxInput(attrs={'class': 'form-check-input', 'role': 'switch'})
+    )
+    notif_spool_threshold_g = forms.IntegerField(
+        label="Soglia avviso bobina (grammi)",
+        min_value=0,
+        max_value=5000,
+        initial=150,
+        widget=forms.NumberInput(attrs={'class': 'form-control', 'min': 0, 'max': 5000, 'step': 10})
+    )
+    notif_enable_raw_materials = forms.BooleanField(
+        label="Riepilogo materie prime esaurite",
+        required=False,
+        widget=forms.CheckboxInput(attrs={'class': 'form-check-input', 'role': 'switch'})
+    )
+    notif_raw_materials_active_only = forms.BooleanField(
+        label="Segnala materie prime solo se richieste da ordini attivi",
+        required=False,
+        widget=forms.CheckboxInput(attrs={'class': 'form-check-input', 'role': 'switch'})
+    )
+
 class MasterProjectForm(forms.ModelForm):
     initial_parts_count = forms.IntegerField(
         label="Numero di Parti Iniziali",

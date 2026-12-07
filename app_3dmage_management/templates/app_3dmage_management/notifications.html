@@ -9,9 +9,12 @@
         <h2 class="text-white mb-0">
             <i class="bi bi-bell-fill me-2 text-warning"></i>Centro Notifiche
         </h2>
-        <small class="text-white-50">Storico avvisi, promemoria scaduti e stato di filamenti e materie prime</small>
+        <small class="text-white-50">Avvisi automatici smart: le notifiche lette o ignorate non vengono riproposte</small>
     </div>
-    <div class="d-flex gap-2">
+    <div class="d-flex gap-2 flex-wrap">
+        <a href="{% url 'settings_dashboard' %}#notifications" class="btn btn-outline-secondary btn-sm text-white">
+            <i class="bi bi-sliders me-1"></i>Impostazioni
+        </a>
         <button type="button" class="btn btn-outline-danger btn-sm" data-bs-toggle="modal" data-bs-target="#clearAllNotificationsModal">
             <i class="bi bi-trash3 me-1"></i>Svuota Storico Notifiche
         </button>
@@ -21,19 +24,33 @@
     </div>
 </div>
 
-<!-- Filtri stato notifiche -->
+<!-- Filtri stato e categoria notifiche -->
 <div class="card bg-dark-card border-0 mb-4">
-    <div class="card-body p-3 d-flex gap-2 align-items-center flex-wrap">
-        <span class="text-muted small fw-bold text-uppercase me-2">Mostra:</span>
-        <a href="?status=unread" class="btn btn-sm {% if status_filter == 'unread' %}btn-warning fw-bold text-dark{% else %}btn-outline-secondary text-white{% endif %}">
-            Non Lette ({{ unread_count }})
-        </a>
-        <a href="?status=read" class="btn btn-sm {% if status_filter == 'read' %}btn-warning fw-bold text-dark{% else %}btn-outline-secondary text-white{% endif %}">
-            Già Lette
-        </a>
-        <a href="?status=all" class="btn btn-sm {% if status_filter == 'all' %}btn-warning fw-bold text-dark{% else %}btn-outline-secondary text-white{% endif %}">
-            Tutte ({{ total_count }})
-        </a>
+    <div class="card-body p-3 d-flex justify-content-between align-items-center flex-wrap gap-3">
+        <div class="d-flex gap-2 align-items-center flex-wrap">
+            <span class="text-muted small fw-bold text-uppercase me-1">Mostra:</span>
+            <a href="?status=unread{% if category_filter %}&category={{ category_filter }}{% endif %}" class="btn btn-sm {% if status_filter == 'unread' %}btn-warning fw-bold text-dark{% else %}btn-outline-secondary text-white{% endif %}">
+                Non Lette ({{ unread_count }})
+            </a>
+            <a href="?status=read{% if category_filter %}&category={{ category_filter }}{% endif %}" class="btn btn-sm {% if status_filter == 'read' %}btn-warning fw-bold text-dark{% else %}btn-outline-secondary text-white{% endif %}">
+                Lette / Risolte
+            </a>
+            <a href="?status=all{% if category_filter %}&category={{ category_filter }}{% endif %}" class="btn btn-sm {% if status_filter == 'all' %}btn-warning fw-bold text-dark{% else %}btn-outline-secondary text-white{% endif %}">
+                Tutte ({{ total_count }})
+            </a>
+        </div>
+
+        <div class="d-flex gap-2 align-items-center flex-wrap">
+            <span class="text-muted small fw-bold text-uppercase me-1">Categoria:</span>
+            <a href="?status={{ status_filter }}" class="btn btn-sm {% if not category_filter %}btn-info fw-bold text-dark{% else %}btn-outline-secondary text-white{% endif %}">
+                Tutte
+            </a>
+            {% for cat_val, cat_label in categories %}
+                <a href="?status={{ status_filter }}&category={{ cat_val }}" class="btn btn-sm {% if category_filter == cat_val %}btn-info fw-bold text-dark{% else %}btn-outline-secondary text-white{% endif %}">
+                    {{ cat_label }}
+                </a>
+            {% endfor %}
+        </div>
     </div>
 </div>
 
@@ -42,7 +59,7 @@
     <div class="card-body p-0">
         <div class="list-group list-group-flush bg-transparent">
             {% for n in notifications %}
-            <div class="list-group-item bg-transparent text-white border-secondary border-opacity-25 px-4 py-3 d-flex align-items-center justify-content-between gap-3 {% if not n.is_read %}bg-opacity-10 bg-warning{% endif %}" id="notif-row-{{ n.id }}">
+            <div class="list-group-item bg-transparent text-white border-secondary border-opacity-25 px-4 py-3 d-flex align-items-center justify-content-between gap-3 {% if not n.is_read and not n.is_resolved %}bg-opacity-10 bg-warning{% endif %}" id="notif-row-{{ n.id }}">
                 <div class="d-flex align-items-start gap-3 flex-grow-1">
                     <div class="mt-1">
                         {% if n.level == 'DANGER' %}
@@ -64,12 +81,15 @@
                         {% endif %}
                     </div>
                     <div class="flex-grow-1">
-                        <div class="fw-semibold {% if not n.is_read %}text-white{% else %}text-light opacity-75{% endif %} fs-6 mb-1">
+                        <div class="fw-semibold {% if not n.is_read and not n.is_resolved %}text-white{% else %}text-light opacity-75{% endif %} fs-6 mb-1">
                             {{ n.message }}
                         </div>
-                        <div class="d-flex align-items-center gap-2 small text-white-50">
+                        <div class="d-flex align-items-center gap-2 flex-wrap small text-white-50">
                             <span><i class="bi bi-clock me-1"></i>{{ n.created_at|date:"d/m/Y H:i" }}</span>
-                            {% if not n.is_read %}
+                            <span class="badge bg-dark border border-secondary text-light" style="font-size: 0.65rem;">{{ n.get_category_display }}</span>
+                            {% if n.is_resolved %}
+                                <span class="badge bg-success bg-opacity-75 text-white" style="font-size: 0.65rem;">Risolta</span>
+                            {% elif not n.is_read %}
                                 <span class="badge bg-warning text-dark" style="font-size: 0.65rem;">Nuova</span>
                             {% else %}
                                 <span class="badge bg-secondary" style="font-size: 0.65rem;">Letta</span>
@@ -80,11 +100,16 @@
 
                 <div class="d-flex align-items-center gap-2 flex-shrink-0">
                     {% if n.related_url %}
-                        <a href="{{ n.related_url }}" class="btn btn-sm btn-outline-warning">
+                        <a href="{{ n.related_url }}" class="btn btn-sm btn-outline-warning" onclick="markNotificationAsRead({{ n.id }})">
                             <i class="bi bi-arrow-right-circle me-1"></i>Apri
                         </a>
                     {% endif %}
-                    <button class="btn btn-sm btn-outline-danger" onclick="deleteNotificationItem({{ n.id }})" title="Elimina notifica">
+                    {% if not n.is_read and not n.is_resolved %}
+                        <button class="btn btn-sm btn-outline-success" id="mark-read-btn-{{ n.id }}" onclick="markNotificationReadItem({{ n.id }})" title="Segna come letta">
+                            <i class="bi bi-check2"></i>
+                        </button>
+                    {% endif %}
+                    <button class="btn btn-sm btn-outline-danger" onclick="deleteNotificationItem({{ n.id }})" title="Ignora / Elimina notifica">
                         <i class="bi bi-trash"></i>
                     </button>
                 </div>
@@ -111,7 +136,7 @@
                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body">
-                <p class="mb-0">Sei sicuro di voler eliminare tutte le notifiche registrate nello storico? L'operazione non può essere annullata.</p>
+                <p class="mb-0">Tutte le notifiche attive verranno ignorate (e non riappariranno a meno che non emergano nuovi problemi) e lo storico verrà pulito. Vuoi procedere?</p>
             </div>
             <div class="modal-footer border-secondary">
                 <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Annulla</button>
@@ -129,6 +154,30 @@
 
 {% block scripts %}
 <script>
+function markNotificationReadItem(id) {
+    fetch(`/api/notifications/${id}/read/`, {
+        method: 'POST',
+        headers: {
+            'X-CSRFToken': getCookie('csrftoken'),
+            'Content-Type': 'application/json'
+        }
+    })
+    .then(res => res.json())
+    .then(data => {
+        if (data.status === 'ok') {
+            const row = document.getElementById(`notif-row-${id}`);
+            if (row) {
+                row.classList.remove('bg-opacity-10', 'bg-warning');
+                const btn = document.getElementById(`mark-read-btn-${id}`);
+                if (btn) btn.remove();
+            }
+            showToast('Notifica segnata come letta', 'success');
+            fetchNotifications();
+        }
+    })
+    .catch(err => console.error(err));
+}
+
 function deleteNotificationItem(id) {
     fetch(`/api/notifications/${id}/delete/`, {
         method: 'POST',
@@ -147,7 +196,7 @@ function deleteNotificationItem(id) {
                 row.style.transform = 'translateX(20px)';
                 setTimeout(() => row.remove(), 300);
             }
-            showToast('Notifica eliminata', 'info');
+            showToast('Notifica rimossa', 'info');
             fetchNotifications();
         }
     })

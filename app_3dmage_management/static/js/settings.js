@@ -9,11 +9,16 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     });
 
-    const activeTabId = sessionStorage.getItem('activeSettingsTab');
+    const hashTabMap = {
+        '#notifications': 'v-pills-notifications-tab',
+    };
+    const hashTabId = hashTabMap[window.location.hash];
+    const activeTabId = hashTabId || sessionStorage.getItem('activeSettingsTab');
     if (activeTabId) {
         const activeTab = document.getElementById(activeTabId);
         if (activeTab) {
             new bootstrap.Tab(activeTab).show();
+            sessionStorage.setItem('activeSettingsTab', activeTabId);
         }
     }
 

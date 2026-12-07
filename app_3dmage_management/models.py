@@ -1154,10 +1154,36 @@ class Notification(models.Model):
         WARNING = 'WARNING', 'Attenzione'
         DANGER = 'DANGER', 'Pericolo'
 
+    class NotificationCategory(models.TextChoices):
+        NOTE = 'NOTE', 'Promemoria'
+        ORDER = 'ORDER', 'Ordini'
+        SPOOL = 'SPOOL', 'Bobine'
+        RAW_MATERIAL = 'RAW_MATERIAL', 'Materie Prime'
+        SYSTEM = 'SYSTEM', 'Sistema'
+
     message = models.CharField(max_length=255, verbose_name="Messaggio")
     level = models.CharField(max_length=10, choices=NotificationLevel.choices, default=NotificationLevel.INFO)
+    category = models.CharField(
+        max_length=20,
+        choices=NotificationCategory.choices,
+        default=NotificationCategory.SYSTEM,
+        db_index=True,
+        verbose_name="Categoria"
+    )
+    alert_key = models.CharField(
+        max_length=100,
+        unique=True,
+        null=True,
+        blank=True,
+        db_index=True,
+        verbose_name="Chiave Alert"
+    )
     is_read = models.BooleanField(default=False, verbose_name="Letta", db_index=True)
-    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    is_dismissed = models.BooleanField(default=False, verbose_name="Ignorata", db_index=True)
+    is_resolved = models.BooleanField(default=False, verbose_name="Risolta", db_index=True)
+    resolved_at = models.DateTimeField(null=True, blank=True, verbose_name="Risolta il")
+    meta = models.JSONField(default=dict, blank=True, verbose_name="Metadati")
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
     related_url = models.CharField(max_length=255, blank=True, null=True)
 
     def __str__(self):
@@ -1167,6 +1193,10 @@ class Notification(models.Model):
         ordering = ['-created_at']
         indexes = [
             models.Index(fields=['is_read', 'created_at'], name='notif_read_created_idx'),
+            models.Index(
+                fields=['is_dismissed', 'is_resolved', 'is_read', 'created_at'],
+                name='notif_active_state_idx'
+            ),
         ]
 
 

@@ -49,6 +49,7 @@ urlpatterns = [
     path('api/notifications/', views.api_get_notifications, name='api_get_notifications'),
     path('api/notifications/mark_as_read/', views.api_mark_notifications_as_read, name='api_mark_notifications_as_read'),
     path('api/notifications/mark-read/', views.api_mark_notifications_as_read, name='api_mark_notifications_as_read_alias'),
+    path('api/notifications/<int:notification_id>/read/', views.api_mark_notification_read, name='api_mark_notification_read'),
     path('api/notifications/<int:notification_id>/delete/', views.api_delete_notification, name='api_delete_notification'),
 
     # Note e Promemoria
@@ -173,6 +174,7 @@ urlpatterns = [
     path('settings/maintenance/add/', views.add_maintenance_log, name='add_maintenance_log'),
 
     path('settings/general/update/', views.update_general_settings, name='update_general_settings'),
+    path('settings/notifications/update/', views.update_notification_settings, name='update_notification_settings'),
     path('quotes/', views.quote_calculator, name='quote_calculator'),
 
 

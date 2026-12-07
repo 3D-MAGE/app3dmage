@@ -18,6 +18,7 @@
             <button class="nav-link text-start" id="v-pills-categories-tab" data-bs-toggle="pill" data-bs-target="#v-pills-categories" type="button" role="tab" aria-controls="v-pills-categories" aria-selected="false"><i class="bi bi-tags-fill me-2"></i>Categorie Progetti</button>
             <button class="nav-link text-start" id="v-pills-payment-methods-tab" data-bs-toggle="pill" data-bs-target="#v-pills-payment-methods" type="button" role="tab" aria-controls="v-pills-payment-methods" aria-selected="false"><i class="bi bi-wallet2 me-2"></i>Metodi di Pagamento</button>
             <button class="nav-link text-start" id="v-pills-expense-categories-tab" data-bs-toggle="pill" data-bs-target="#v-pills-expense-categories" type="button" role="tab" aria-controls="v-pills-expense-categories" aria-selected="false"><i class="bi bi-cash-stack me-2"></i>Categorie Spesa</button>
+            <button class="nav-link text-start" id="v-pills-notifications-tab" data-bs-toggle="pill" data-bs-target="#v-pills-notifications" type="button" role="tab" aria-controls="v-pills-notifications" aria-selected="false"><i class="bi bi-bell-fill me-2"></i>Notifiche</button>
             <button class="nav-link text-start" id="v-pills-general-tab" data-bs-toggle="pill" data-bs-target="#v-pills-general" type="button" role="tab"><i class="bi bi-sliders me-2"></i>Generali</button>
             <hr class="border-secondary my-2">
             <a class="nav-link text-start text-info" href="{% url 'documentation_dashboard' %}"><i class="bi bi-journal-bookmark-fill me-2"></i>Guida Costi & Preventivi</a>
@@ -115,6 +116,93 @@
                 <ul class="list-group list-group-flush settings-list-group">
                     {% for category in expense_categories %}<li class="list-group-item bg-transparent text-white d-flex justify-content-between align-items-center"><span><i class="bi bi-folder2-open me-2 text-primary-custom"></i>{{ category.name }}</span><div class="item-actions"><span class="badge bg-secondary rounded-pill me-2">{{ category.expense_count }}</span><button class="btn btn-sm btn-outline-light edit-btn" data-type="expense_category" data-id="{{ category.id }}" data-bs-toggle="modal" data-bs-target="#editModal"><i class="bi bi-pencil-fill"></i></button><button class="btn btn-sm btn-outline-danger delete-btn" data-type="expense_category" data-id="{{ category.id }}"><i class="bi bi-trash-fill"></i></button></div></li>{% endfor %}
                 </ul>
+            </div>
+
+            <!-- Impostazioni Notifiche -->
+            <div class="tab-pane fade p-4 bg-dark-card rounded-3" id="v-pills-notifications" role="tabpanel" aria-labelledby="v-pills-notifications-tab">
+                <h4 class="text-white mb-2"><i class="bi bi-bell-fill me-2 text-warning"></i>Impostazioni Notifiche</h4>
+                <div class="alert alert-dark border border-secondary text-white-50 small mb-4">
+                    <i class="bi bi-info-circle text-warning me-2"></i>
+                    Le notifiche già lette o ignorate <strong class="text-white">non si ripeteranno più</strong>, a meno che la gravità non peggiori o non compaiano nuovi elementi nel riepilogo. Quando un problema rientra, l'avviso viene risolto automaticamente.
+                </div>
+
+                <form action="{% url 'update_notification_settings' %}" method="post">
+                    {% csrf_token %}
+
+                    <div class="list-group list-group-flush mb-4">
+                        <div class="list-group-item bg-transparent text-white border-secondary border-opacity-25 px-0 py-3">
+                            <div class="form-check form-switch d-flex justify-content-between align-items-center ps-0">
+                                <div>
+                                    <label class="form-check-label fw-semibold" for="{{ notification_settings_form.notif_enable_notes.id_for_label }}">
+                                        {{ notification_settings_form.notif_enable_notes.label }}
+                                    </label>
+                                    <div class="small text-white-50">Le note attive hanno già il badge dedicato nella barra superiore.</div>
+                                </div>
+                                {{ notification_settings_form.notif_enable_notes }}
+                            </div>
+                        </div>
+
+                        <div class="list-group-item bg-transparent text-white border-secondary border-opacity-25 px-0 py-3">
+                            <div class="form-check form-switch d-flex justify-content-between align-items-center ps-0">
+                                <div>
+                                    <label class="form-check-label fw-semibold" for="{{ notification_settings_form.notif_enable_orders.id_for_label }}">
+                                        {{ notification_settings_form.notif_enable_orders.label }}
+                                    </label>
+                                    <div class="small text-white-50">Avvisa quando un ordine da stampare o in stampa supera la data di consegna.</div>
+                                </div>
+                                {{ notification_settings_form.notif_enable_orders }}
+                            </div>
+                        </div>
+
+                        <div class="list-group-item bg-transparent text-white border-secondary border-opacity-25 px-0 py-3">
+                            <div class="form-check form-switch d-flex justify-content-between align-items-center ps-0 mb-3">
+                                <div>
+                                    <label class="form-check-label fw-semibold" for="{{ notification_settings_form.notif_enable_spools.id_for_label }}">
+                                        {{ notification_settings_form.notif_enable_spools.label }}
+                                    </label>
+                                    <div class="small text-white-50">Raggruppa tutte le bobine attive sotto soglia in un'unica notifica riepilogativa.</div>
+                                </div>
+                                {{ notification_settings_form.notif_enable_spools }}
+                            </div>
+                            <div class="row align-items-center">
+                                <div class="col-sm-6 col-md-5">
+                                    <label class="form-label small text-white-50 mb-1" for="{{ notification_settings_form.notif_spool_threshold_g.id_for_label }}">
+                                        {{ notification_settings_form.notif_spool_threshold_g.label }}
+                                    </label>
+                                    <div class="input-group input-group-sm">
+                                        {{ notification_settings_form.notif_spool_threshold_g }}
+                                        <span class="input-group-text bg-dark border-secondary text-white-50">g</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="list-group-item bg-transparent text-white border-secondary border-opacity-25 px-0 py-3">
+                            <div class="form-check form-switch d-flex justify-content-between align-items-center ps-0 mb-3">
+                                <div>
+                                    <label class="form-check-label fw-semibold" for="{{ notification_settings_form.notif_enable_raw_materials.id_for_label }}">
+                                        {{ notification_settings_form.notif_enable_raw_materials.label }}
+                                    </label>
+                                    <div class="small text-white-50">Raggruppa le materie prime con scorta disponibile ≤ 0 in una sola notifica.</div>
+                                </div>
+                                {{ notification_settings_form.notif_enable_raw_materials }}
+                            </div>
+                            <div class="form-check form-switch d-flex justify-content-between align-items-center ps-3">
+                                <div>
+                                    <label class="form-check-label small text-light" for="{{ notification_settings_form.notif_raw_materials_active_only.id_for_label }}">
+                                        {{ notification_settings_form.notif_raw_materials_active_only.label }}
+                                    </label>
+                                    <div class="small text-white-50">Ignora le materie prime esaurite se non servono ad ordini in lavorazione.</div>
+                                </div>
+                                {{ notification_settings_form.notif_raw_materials_active_only }}
+                            </div>
+                        </div>
+                    </div>
+
+                    <button type="submit" class="btn btn-primary-custom">
+                        <i class="bi bi-check-lg me-1"></i>Salva Impostazioni Notifiche
+                    </button>
+                </form>
             </div>
 
             <!-- Impostazioni generali -->

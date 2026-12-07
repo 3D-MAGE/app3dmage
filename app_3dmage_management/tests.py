@@ -386,6 +386,249 @@ class NoteAndNotificationTests(TestCase):
         self.assertEqual(parts.first().name, 'Vaso Geometrico')
 
 
+class SmartNotificationRedesignTests(TestCase):
+    def setUp(self):
+        from django.contrib.auth.models import User
+        from django.core.cache import cache
+        cache.clear()
+        self.user = User.objects.create_user(username='notif_admin', password='password')
+        self.client.force_login(self.user)
+
+    def test_read_or_dismissed_never_regenerates_even_after_24h(self):
+        from .views.notifications import generate_smart_alerts
+
+        yesterday = timezone.now().date() - timedelta(days=1)
+        Note.objects.create(title='Comprare ugelli', due_date=yesterday, is_completed=False)
+
+        generate_smart_alerts(force=True)
+        notif = Notification.objects.get(alert_key__startswith='note:')
+        self.assertFalse(notif.is_read)
+
+        # Marca letta e simula > 24h di distanza
+        self.client.post(reverse('api_mark_notification_read', args=[notif.id]))
+        notif.refresh_from_db()
+        self.assertTrue(notif.is_read)
+        Notification.objects.filter(pk=notif.pk).update(created_at=timezone.now() - timedelta(days=3))
+
+        generate_smart_alerts(force=True)
+        self.assertEqual(Notification.objects.filter(alert_key=notif.alert_key).count(), 1)
+        notif.refresh_from_db()
+        self.assertTrue(notif.is_read)
+
+        # Ignora tramite delete endpoint -> soft dismiss, mai rigenerata
+        self.client.post(reverse('api_delete_notification', args=[notif.id]))
+        notif.refresh_from_db()
+        self.assertTrue(notif.is_dismissed)
+
+        generate_smart_alerts(force=True)
+        notif.refresh_from_db()
+        self.assertTrue(notif.is_dismissed)
+        res = self.client.get(reverse('api_get_notifications'))
+        self.assertEqual(res.json()['count'], 0)
+
+    def test_severity_escalation_reopens_note_and_spool_summary(self):
+        from .views.notifications import generate_smart_alerts
+
+        today = timezone.now().date()
+        note = Note.objects.create(title='Controllo cinghie', due_date=today, is_completed=False)
+        filament = Filament.objects.create(material='PLA', color_code='01', brand='Sunlu', color_name='Nero', color_hex='#000000')
+        spool = Spool.objects.create(filament=filament, initial_weight_g=100, cost=15, is_active=True)
+
+        generate_smart_alerts(force=True)
+        note_notif = Notification.objects.get(alert_key=f'note:{note.id}')
+        spool_notif = Notification.objects.get(alert_key='summary:spools_low')
+        self.assertEqual(note_notif.level, Notification.NotificationLevel.WARNING)
+        self.assertEqual(spool_notif.level, Notification.NotificationLevel.WARNING)
+
+        # Marca tutto letto
+        self.client.post(reverse('api_mark_notifications_as_read'))
+
+        # Peggioramento: nota diventa scaduta e bobina arriva a 0g
+        note.due_date = today - timedelta(days=1)
+        note.save()
+        spool.weight_adjustment = -100
+        spool.save()
+
+        generate_smart_alerts(force=True)
+        note_notif.refresh_from_db()
+        spool_notif.refresh_from_db()
+        self.assertFalse(note_notif.is_read)
+        self.assertEqual(note_notif.level, Notification.NotificationLevel.DANGER)
+        self.assertFalse(spool_notif.is_read)
+        self.assertEqual(spool_notif.level, Notification.NotificationLevel.DANGER)
+
+    def test_spool_and_raw_material_summaries_silent_update_and_reopen_on_new_item(self):
+        from .models import RawMaterial, RawMaterialPurchase, WorkOrderRawMaterial
+        from .views.notifications import generate_smart_alerts
+
+        filament = Filament.objects.create(material='PETG', color_code='02', brand='Prusa', color_name='Blu', color_hex='#0000FF')
+        s1 = Spool.objects.create(filament=filament, initial_weight_g=120, cost=20, is_active=True)
+        s2 = Spool.objects.create(filament=filament, initial_weight_g=90, cost=20, is_active=True)
+        s3 = Spool.objects.create(filament=filament, initial_weight_g=60, cost=20, is_active=True)
+
+        m1 = RawMaterial.objects.create(name='Viti M3')
+        m2 = RawMaterial.objects.create(name='Dadi M3')
+        m3 = RawMaterial.objects.create(name='Calamite')
+
+        generate_smart_alerts(force=True)
+        spool_notifs = Notification.objects.filter(alert_key='summary:spools_low')
+        mat_notifs = Notification.objects.filter(alert_key='summary:raw_materials_low')
+        self.assertEqual(spool_notifs.count(), 1)
+        self.assertEqual(mat_notifs.count(), 1)
+        self.assertIn('3 bobine sotto soglia', spool_notifs.first().message)
+        self.assertIn('3 materie prime esaurite', mat_notifs.first().message)
+
+        # Segna come lette
+        self.client.post(reverse('api_mark_notifications_as_read'))
+
+        # Cambio peso di una bobina gia segnalata -> aggiorna in place ma resta letta
+        s1.weight_adjustment = -30
+        s1.save()
+        generate_smart_alerts(force=True)
+        spool_n = spool_notifs.first()
+        self.assertTrue(spool_n.is_read)
+
+        # Una nuova bobina scende sotto soglia e una quarta materia prima si esaurisce -> riaprono
+        s4 = Spool.objects.create(filament=filament, initial_weight_g=80, cost=20, is_active=True)
+        m4 = RawMaterial.objects.create(name='Molle')
+        generate_smart_alerts(force=True)
+        spool_n.refresh_from_db()
+        mat_n = mat_notifs.first()
+        self.assertFalse(spool_n.is_read)
+        self.assertIn('4 bobine', spool_n.message)
+        self.assertFalse(mat_n.is_read)
+        self.assertIn('4 materie prime', mat_n.message)
+
+    def test_auto_resolve_and_recurrence(self):
+        from .models import RawMaterial, RawMaterialPurchase
+        from .views.notifications import generate_smart_alerts
+
+        yesterday = timezone.now().date() - timedelta(days=1)
+        note = Note.objects.create(title='Spedire pacco', due_date=yesterday, is_completed=False)
+        wo = WorkOrder.objects.create(name='Ordine Urgente', status=WorkOrder.Status.TODO, delivery_date=yesterday)
+        filament = Filament.objects.create(material='PLA', color_code='03', brand='Sunlu', color_name='Verde', color_hex='#00FF00')
+        spool = Spool.objects.create(filament=filament, initial_weight_g=100, cost=10, is_active=True)
+        mat = RawMaterial.objects.create(name='Colla cianoacrilica')
+
+        generate_smart_alerts(force=True)
+        self.assertEqual(self.client.get(reverse('api_get_notifications')).json()['count'], 4)
+
+        # Risolvi tutto
+        note.is_completed = True
+        note.save()
+        wo.status = WorkOrder.Status.DONE
+        wo.save()
+        spool.is_active = False
+        spool.save()
+        RawMaterialPurchase.objects.create(raw_material=mat, quantity=10, cost=5)
+
+        generate_smart_alerts(force=True)
+        self.assertEqual(self.client.get(reverse('api_get_notifications')).json()['count'], 0)
+        self.assertEqual(Notification.objects.filter(is_resolved=False).count(), 0)
+
+        # Riapri la nota -> notifica si riattiva come non letta
+        note.is_completed = False
+        note.save()
+        generate_smart_alerts(force=True)
+        note_n = Notification.objects.get(alert_key=f'note:{note.id}')
+        self.assertFalse(note_n.is_resolved)
+        self.assertFalse(note_n.is_read)
+
+    def test_clear_all_silences_active_smart_alerts(self):
+        from .views.notifications import generate_smart_alerts
+
+        yesterday = timezone.now().date() - timedelta(days=1)
+        Note.objects.create(title='Nota persistente', due_date=yesterday, is_completed=False)
+        Notification.objects.create(message='Manuale', level='INFO', is_read=False)
+
+        generate_smart_alerts(force=True)
+        self.assertEqual(Notification.objects.count(), 2)
+
+        res = self.client.post(reverse('clear_all_notifications'))
+        self.assertEqual(res.status_code, 302)
+
+        # La notifica manuale e' eliminata, quella smart e' soft-dismissed e non ricompare
+        self.assertFalse(Notification.objects.filter(alert_key__isnull=True).exists())
+        smart_n = Notification.objects.get(alert_key__startswith='note:')
+        self.assertTrue(smart_n.is_dismissed)
+
+        generate_smart_alerts(force=True)
+        smart_n.refresh_from_db()
+        self.assertTrue(smart_n.is_dismissed)
+        self.assertEqual(self.client.get(reverse('api_get_notifications')).json()['count'], 0)
+
+    def test_notification_settings_controls_generation(self):
+        from .models import RawMaterial, WorkOrderRawMaterial
+        from .views.notifications import generate_smart_alerts
+
+        yesterday = timezone.now().date() - timedelta(days=1)
+        Note.objects.create(title='Nota disattivabile', due_date=yesterday, is_completed=False)
+        filament = Filament.objects.create(material='PLA', color_code='04', brand='eSun', color_name='Bianco', color_hex='#FFFFFF')
+        Spool.objects.create(filament=filament, initial_weight_g=100, cost=15, is_active=True)
+
+        mat_unused = RawMaterial.objects.create(name='Scatola inutilizzata')
+        mat_needed = RawMaterial.objects.create(name='Inserto M4')
+        wo = WorkOrder.objects.create(name='Ordine con inserto', status=WorkOrder.Status.TODO)
+        WorkOrderRawMaterial.objects.create(work_order=wo, raw_material=mat_needed, quantity=2)
+
+        # Salva impostazioni: disabilita note, soglia bobina 50g, solo materie prime per ordini attivi
+        res = self.client.post(reverse('update_notification_settings'), {
+            'notif_enable_orders': 'on',
+            'notif_enable_spools': 'on',
+            'notif_spool_threshold_g': '50',
+            'notif_enable_raw_materials': 'on',
+            'notif_raw_materials_active_only': 'on',
+        })
+        self.assertEqual(res.status_code, 302)
+
+        self.assertFalse(Notification.objects.filter(alert_key__startswith='note:', is_resolved=False).exists())
+        self.assertFalse(Notification.objects.filter(alert_key='summary:spools_low', is_resolved=False).exists())
+        mat_n = Notification.objects.get(alert_key='summary:raw_materials_low', is_resolved=False)
+        self.assertIn('Inserto M4', mat_n.message)
+        self.assertNotIn('Scatola inutilizzata', mat_n.message)
+
+    def test_30_day_cleanup_preserves_unresolved_tombstones(self):
+        from .views.notifications import generate_smart_alerts
+
+        old_date = timezone.now() - timedelta(days=35)
+        resolved = Notification.objects.create(
+            alert_key='note:9999',
+            category=Notification.NotificationCategory.NOTE,
+            message='Vecchia risolta',
+            is_read=True,
+            is_resolved=True,
+            created_at=old_date,
+        )
+        manual_read = Notification.objects.create(
+            message='Manuale letta vecchia',
+            is_read=True,
+            created_at=old_date,
+        )
+        tombstone = Notification.objects.create(
+            alert_key='order:9999',
+            category=Notification.NotificationCategory.NOTE,
+            level=Notification.NotificationLevel.DANGER,
+            message='Nota ignorata vecchia',
+            is_read=True,
+            is_dismissed=True,
+            is_resolved=False,
+            created_at=old_date,
+        )
+        # Simula un ordine attivo collegato a order:9999? Non serve per tombstone non ancora risolto se non usiamo order:9999 in active_alert_keys;
+        # verifichiamo con una nota reale cosi non viene auto-risolta!
+        yesterday = timezone.now().date() - timedelta(days=1)
+        real_note = Note.objects.create(title='Nota ignorata da 35 giorni', due_date=yesterday, is_completed=False)
+        tombstone.alert_key = f'note:{real_note.id}'
+        tombstone.save()
+
+        generate_smart_alerts(force=True)
+        self.assertFalse(Notification.objects.filter(pk=resolved.pk).exists())
+        self.assertFalse(Notification.objects.filter(pk=manual_read.pk).exists())
+        self.assertTrue(Notification.objects.filter(pk=tombstone.pk).exists())
+        tombstone.refresh_from_db()
+        self.assertTrue(tombstone.is_dismissed)
+
+
 class CustomIdProgressiveTests(TestCase):
     def setUp(self):
         from django.contrib.auth.models import User
