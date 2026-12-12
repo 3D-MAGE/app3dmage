@@ -15,10 +15,12 @@
                         {{ add_print_file_form.name }}
                     </div>
                     <div class="row">
-                        <div class="col-md-6 mb-3"><label for="{{ add_print_file_form.printer.id_for_label }}"
+                        <div class="col-md-5 mb-3"><label for="{{ add_print_file_form.printer.id_for_label }}"
                                 class="form-label">Stampante Usata</label>{{ add_print_file_form.printer }}</div>
-                        <div class="col-md-6 mb-3"><label for="{{ add_print_file_form.plate.id_for_label }}"
+                        <div class="col-md-4 mb-3"><label for="{{ add_print_file_form.plate.id_for_label }}"
                                 class="form-label">Piatto Usato</label>{{ add_print_file_form.plate }}</div>
+                        <div class="col-md-3 mb-3"><label for="{{ add_print_file_form.nozzle.id_for_label }}"
+                                class="form-label">Nozzle</label>{{ add_print_file_form.nozzle }}</div>
                     </div>
                     <div class="mb-3">
                         <label for="{{ add_print_file_form.project_part.id_for_label }}" class="form-label">Parte

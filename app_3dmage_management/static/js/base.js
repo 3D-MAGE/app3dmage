@@ -146,6 +146,11 @@ async function fetchNotifications() {
         const response = await fetch('/api/notifications/');
         if (!response.ok) return;
         const data = await response.json();
+        try {
+            sessionStorage.setItem('notifications_last_fetch', String(Date.now()));
+        } catch (storageErr) {
+            // Ignora errori di storage
+        }
 
         if (data.count > 0) {
             badge.textContent = data.count > 9 ? '9+' : data.count;
@@ -259,8 +264,11 @@ async function loadQuickNotes() {
                 } else if (n.is_due_today) {
                     dueHtml = `<span class="badge bg-warning text-dark ms-1" style="font-size:0.65rem;">Oggi</span>`;
                 } else if (n.due_date) {
-                    dueHtml = `<small class="text-muted ms-1" style="font-size:0.7rem;">${n.due_date}</small>`;
+                    dueHtml = `<small class="text-muted ms-1" style="font-size:0.7rem;">${escapeNotificationHtml(n.due_date)}</small>`;
                 }
+
+                const safeTitle = escapeNotificationHtml(n.title);
+                const safeCategory = escapeNotificationHtml(n.category);
 
                 return `
                     <div class="card bg-dark border-secondary border-opacity-50 mb-2 p-2" id="quick-note-${n.id}">
@@ -269,9 +277,9 @@ async function loadQuickNotes() {
                                    style="cursor: pointer; width: 1.15rem; height: 1.15rem;"
                                    onchange="toggleQuickNote(${n.id}, this)">
                             <div class="flex-grow-1 overflow-hidden">
-                                <div class="small fw-semibold text-white text-truncate">${n.title}</div>
+                                <div class="small fw-semibold text-white text-truncate">${safeTitle}</div>
                                 <div class="d-flex align-items-center gap-1 mt-1 flex-wrap">
-                                    <span class="badge ${badgeClass}" style="font-size: 0.65rem;">${n.category}</span>
+                                    <span class="badge ${badgeClass}" style="font-size: 0.65rem;">${safeCategory}</span>
                                     ${dueHtml}
                                 </div>
                             </div>
@@ -324,12 +332,38 @@ async function toggleQuickNote(noteId, checkboxEl) {
 
 // Inizializzazione globale al caricamento DOM
 document.addEventListener('DOMContentLoaded', function() {
-    // Caricamento notifiche e note rapide
-    fetchNotifications();
-    loadQuickNotes();
+    // Caricamento differito notifiche solo se non controllate negli ultimi 5 minuti
+    let shouldCheckNotifications = true;
+    try {
+        const lastFetch = parseInt(sessionStorage.getItem('notifications_last_fetch') || '0', 10);
+        if (lastFetch && (Date.now() - lastFetch) < 300000) {
+            shouldCheckNotifications = false;
+        }
+    } catch (e) {
+        shouldCheckNotifications = true;
+    }
+    if (shouldCheckNotifications) {
+        setTimeout(() => {
+            if (document.visibilityState === 'visible') {
+                fetchNotifications();
+            }
+        }, 1500);
+    }
 
-    // Polling notifiche ogni 90 secondi
-    setInterval(fetchNotifications, 90000);
+    // Polling notifiche ogni 5 minuti solo se la tab è visibile
+    setInterval(() => {
+        if (document.visibilityState === 'visible') {
+            fetchNotifications();
+        }
+    }, 300000);
+
+    // Refresh notifiche all'apertura del dropdown
+    const notifDropdownEl = document.getElementById('notificationsDropdown');
+    if (notifDropdownEl) {
+        notifDropdownEl.addEventListener('show.bs.dropdown', function() {
+            fetchNotifications();
+        });
+    }
 
     // Event listener per aggiunta nota da Offcanvas
     const offcanvasForm = document.getElementById('offcanvasQuickAddForm');

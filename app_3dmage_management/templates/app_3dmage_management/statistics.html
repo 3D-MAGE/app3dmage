@@ -16,7 +16,7 @@
             </div>
             <div class="col-auto">
                 <select name="year" id="year-filter" class="form-select form-select-sm" style="min-width: 120px;">
-                    <option value="">Tutti gli anni</option>
+                    <option value="all" {% if selected_year == 'all' %}selected{% endif %}>Tutti gli anni</option>
                     {% for year in available_years %}
                     <option value="{{ year }}" {% if selected_year == year %}selected{% endif %}>{{ year }}</option>
                     {% endfor %}

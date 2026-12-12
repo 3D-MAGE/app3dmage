@@ -131,7 +131,8 @@ class SpoolQuerySet(models.QuerySet):
 
         pending_sub = FilamentUsage.objects.filter(
             spool=OuterRef('pk'),
-            print_file__status__in=['TODO', 'PRINTING']
+            print_file__status__in=['TODO', 'PRINTING'],
+            print_file__work_order__status__in=['TODO', 'PRINTING'],
         ).values('spool').annotate(s=Sum('grams_used')).values('s')
 
         return self.annotate(
@@ -209,12 +210,12 @@ class RawMaterialQuerySet(models.QuerySet):
         ).annotate(
             annotated_available_quantity=F('annotated_remaining_quantity') - F('annotated_total_pending'),
             annotated_average_unit_cost=Case(
-                When(annotated_total_purchased=0, then=Decimal('0.00')),
+                When(annotated_total_purchased=0, then=Value(0.0)),
                 default=ExpressionWrapper(
-                    F('annotated_total_cost') / F('annotated_total_purchased'),
-                    output_field=DecimalField(max_digits=10, decimal_places=2)
+                    Cast('annotated_total_cost', FloatField()) / Cast('annotated_total_purchased', FloatField()),
+                    output_field=FloatField(),
                 ),
-                output_field=DecimalField(max_digits=10, decimal_places=2)
+                output_field=FloatField(),
             )
         )
 

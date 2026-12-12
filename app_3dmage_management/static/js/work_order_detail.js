@@ -56,6 +56,7 @@ document.addEventListener('DOMContentLoaded', async function () {
     const URLS = {
         apiFilaments: scriptUrlsTag.dataset.apiFilamentsUrl,
         ajaxPlates: scriptUrlsTag.dataset.ajaxPlatesUrl,
+        ajaxNozzles: scriptUrlsTag.dataset.ajaxNozzlesUrl || '/ajax/load-nozzles/',
         addFile: scriptUrlsTag.dataset.addFileUrl,
         cloneFile: scriptUrlsTag.dataset.cloneFileUrl,
         fileBase: scriptUrlsTag.dataset.fileUrlBase,
@@ -264,26 +265,50 @@ document.addEventListener('DOMContentLoaded', async function () {
     };
 
     const setActiveStatus = (statusValue) => { const sHidden = printFileModalEl.querySelector('#id_status_hidden'); const sContainer = printFileModalEl.querySelector('#status-btn-container'); if (sHidden && sContainer) { sHidden.value = statusValue; sContainer.querySelectorAll('.status-btn').forEach(b => { b.classList.remove('active'); if (b.dataset.status === statusValue) b.classList.add('active'); }); } };
+    const formatSpoolOptionText = (spool, isInactive = false) => {
+        const parts = String(spool.text || '').split(' - ');
+        const rem = Math.round(parseFloat(spool.remaining) || 0);
+        const avail = Math.max(0, Math.round(parseFloat(spool.available) || 0));
+        const suffix = (avail !== rem)
+            ? `${rem}g rim. (${avail}g disp.)`
+            : `${rem}g rim.`;
+        if (parts.length >= 3) {
+            parts[parts.length - 1] = suffix;
+        } else {
+            parts.push(suffix);
+        }
+        return parts.join(' - ') + (isInactive ? ' (Disattiva)' : '');
+    };
     const checkWeightAndWarn = (gramsInput) => {
+        if (!gramsInput) return;
         const r = gramsInput.closest('.filament-row');
         if (!r) return;
         const s = r.querySelector('.spool-select');
         const w = r.querySelector('.warning-message');
-        const opt = s.options[s.selectedIndex];
-        if (!opt || !opt.value || !opt.dataset.remaining || !s.dataset.filamentAvailable) {
+        const fSelect = r.querySelector('.tom-select-filament');
+        const opt = s ? s.options[s.selectedIndex] : null;
+        const g = parseFloat(gramsInput.value) || 0;
+        if (!opt || !opt.value || !opt.dataset.remaining || !s.dataset.filamentAvailable || g <= 0) {
             w.style.display = 'none';
             return;
         }
-        const g = parseFloat(gramsInput.value) || 0;
         const remaining = parseFloat(opt.dataset.remaining);
         const filamentAvailable = parseFloat(s.dataset.filamentAvailable);
 
-        if (g > remaining) {
-            w.textContent = `Filamento insufficiente in questa bobina! (Rimasti solo ${remaining.toFixed(0)}g fisici)`;
+        const sameSpool = s.dataset.originalSpoolId && opt.value === s.dataset.originalSpoolId;
+        const sameFilament = s.dataset.originalFilamentId && fSelect && fSelect.value === s.dataset.originalFilamentId;
+        const origUsed = parseFloat(s.dataset.originalUsedGrams || '0') || 0;
+        const origPending = parseFloat(s.dataset.originalPendingGrams || '0') || 0;
+
+        const effectiveRemaining = remaining + (sameSpool ? origUsed : 0);
+        const effectiveFilamentAvailable = filamentAvailable + (sameFilament ? (origPending + origUsed) : 0);
+
+        if (g > effectiveRemaining) {
+            w.textContent = `Filamento insufficiente in questa bobina! (Rimasti solo ${Math.max(0, effectiveRemaining).toFixed(0)}g fisici)`;
             w.className = "form-text text-danger warning-message small mt-1 ps-1";
             w.style.display = 'block';
-        } else if (g > filamentAvailable) {
-            w.textContent = `Scorta virtuale insufficiente per questo filamento! (Disponibili in totale ${filamentAvailable.toFixed(0)}g virt. al netto della coda)`;
+        } else if (g > effectiveFilamentAvailable) {
+            w.textContent = `Scorta virtuale insufficiente per questo filamento! (Disponibili in totale ${Math.max(0, effectiveFilamentAvailable).toFixed(0)}g virt. al netto della coda)`;
             w.className = "form-text text-warning warning-message small mt-1 ps-1";
             w.style.display = 'block';
         } else {
@@ -347,6 +372,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         initializeTomSelect(firstRow.querySelector('.tom-select-filament'));
 
         setActiveStatus('TODO');
+        loadAndSelectNozzle(null, '0.4');
 
         const projectIdHiddenInput = form.querySelector('#id_work_order_hidden');
         if (projectIdHiddenInput && projectId) {
@@ -367,6 +393,39 @@ document.addEventListener('DOMContentLoaded', async function () {
             plateSelect.disabled = false;
             if (plateIdToSelect) plateSelect.value = plateIdToSelect;
         } catch (error) { plateSelect.innerHTML = '<option value="">Errore</option>'; }
+    }
+
+    async function loadAndSelectNozzle(printerId, nozzleToSelect = null) {
+        const nozzleSelect = printFileModalEl.querySelector('select[name="nozzle"]');
+        if (!nozzleSelect) return;
+
+        let nozzles = ['0.4'];
+        if (printerId) {
+            try {
+                const response = await fetch(`${URLS.ajaxNozzles}?printer_id=${printerId}`);
+                const data = await response.json();
+                if (Array.isArray(data.nozzles) && data.nozzles.length > 0) {
+                    nozzles = data.nozzles;
+                }
+            } catch (error) {
+                nozzles = ['0.4'];
+            }
+        }
+        if (nozzleToSelect && !nozzles.includes(nozzleToSelect)) {
+            nozzles = [...nozzles, nozzleToSelect];
+        }
+        nozzleSelect.innerHTML = '';
+        nozzles.forEach(nz => {
+            const opt = document.createElement('option');
+            opt.value = nz;
+            opt.textContent = `${nz} mm`;
+            nozzleSelect.appendChild(opt);
+        });
+        if (nozzleToSelect) {
+            nozzleSelect.value = nozzleToSelect;
+        } else {
+            nozzleSelect.value = nozzles.includes('0.4') ? '0.4' : nozzles[0];
+        }
     }
 
     async function showEditModal(fileId) {
@@ -410,7 +469,10 @@ document.addEventListener('DOMContentLoaded', async function () {
         }
         toggleActualQuantity(data.status);
 
-        await loadAndSelectPlate(data.printer, data.plate);
+        await Promise.all([
+            loadAndSelectPlate(data.printer, data.plate),
+            loadAndSelectNozzle(data.printer, data.nozzle || '0.4'),
+        ]);
         const filamentsUsed = data.filaments_used || [];
         const countSelector = printFileModalEl.querySelector('#filament-count-selector');
         countSelector.querySelector('.active')?.classList.remove('active');
@@ -418,6 +480,10 @@ document.addEventListener('DOMContentLoaded', async function () {
         if (btnToActivate) btnToActivate.classList.add('active');
 
         updateFilamentRows(filamentsUsed.length || 1);
+
+        const isOrderActive = ['TODO', 'PRINTING'].includes(data.work_order_status);
+        const isAlreadyPending = isOrderActive && ['TODO', 'PRINTING'].includes(data.status);
+        const isAlreadyUsed = ['DONE', 'FAILED'].includes(data.status);
 
         const rows = printFileModalEl.querySelectorAll('.filament-row');
         for (let i = 0; i < filamentsUsed.length; i++) {
@@ -435,17 +501,28 @@ document.addEventListener('DOMContentLoaded', async function () {
             const spoolsResponse = await fetch(spoolUrl);
             const spoolsData = await spoolsResponse.json();
             const spools = spoolsData.active_spools || [];
+            const inactiveSpools = spoolsData.inactive_spools || [];
             spoolSelect.innerHTML = '<option value="">Seleziona Bobina...</option>';
-            if (spools.length > 0) {
-                spoolSelect.dataset.filamentAvailable = spoolsData.filament_available;
-                spools.forEach(spool => {
-                    const parts = spool.text.split(' - ');
-                    if (parts.length >= 3) {
-                        parts[parts.length - 1] = `${parseFloat(spool.remaining).toFixed(0)}g rim.`;
-                    }
-                    const spoolDisplayText = parts.join(' - ');
-                    spoolSelect.innerHTML += `<option value="${spool.id}" data-remaining="${spool.remaining}" data-available="${spool.available}">${spoolDisplayText}</option>`;
-                });
+            spoolSelect.dataset.filamentAvailable = spoolsData.filament_available ?? '0';
+            spoolSelect.dataset.originalSpoolId = String(usage.spool_id || '');
+            spoolSelect.dataset.originalFilamentId = String(usage.spool__filament_id || '');
+            spoolSelect.dataset.originalPendingGrams = isAlreadyPending ? String(usage.grams_used || 0) : '0';
+            spoolSelect.dataset.originalUsedGrams = isAlreadyUsed ? String(usage.grams_used || 0) : '0';
+
+            let hasCurrentSpool = false;
+            spools.forEach(spool => {
+                if (String(spool.id) === String(usage.spool_id)) hasCurrentSpool = true;
+                spoolSelect.innerHTML += `<option value="${spool.id}" data-remaining="${spool.remaining}" data-available="${spool.available}">${formatSpoolOptionText(spool)}</option>`;
+            });
+            if (!hasCurrentSpool && usage.spool_id) {
+                const inactiveMatch = inactiveSpools.find(s => String(s.id) === String(usage.spool_id));
+                if (inactiveMatch) {
+                    hasCurrentSpool = true;
+                    spoolSelect.innerHTML += `<option value="${inactiveMatch.id}" data-remaining="${inactiveMatch.remaining}" data-available="${inactiveMatch.available}">${formatSpoolOptionText(inactiveMatch, true)}</option>`;
+                }
+            }
+
+            if (spools.length > 0 || hasCurrentSpool) {
                 spoolSelect.disabled = false;
                 spoolSelect.value = usage.spool_id;
             } else {
@@ -743,7 +820,9 @@ document.addEventListener('DOMContentLoaded', async function () {
             const target = e.target;
             if (target.classList.contains('tom-select-filament')) {
                 const fId = target.value;
-                const spoolSelect = target.closest('.filament-row').querySelector('.spool-select');
+                const row = target.closest('.filament-row');
+                const spoolSelect = row.querySelector('.spool-select');
+                const gramsInput = row.querySelector('.grams-input');
                 spoolSelect.innerHTML = '<option>Caricamento...</option>';
                 spoolSelect.disabled = true;
                 if (fId) {
@@ -754,21 +833,23 @@ document.addEventListener('DOMContentLoaded', async function () {
                         if (spools.length > 0) {
                             spoolSelect.dataset.filamentAvailable = data.filament_available;
                             spools.forEach(spool => {
-                                const parts = spool.text.split(' - ');
-                                if (parts.length >= 3) {
-                                    parts[parts.length - 1] = `${parseFloat(spool.remaining).toFixed(0)}g rim.`;
-                                }
-                                const spoolDisplayText = parts.join(' - ');
-                                spoolSelect.innerHTML += `<option value="${spool.id}" data-remaining="${spool.remaining}" data-available="${spool.available}">${spoolDisplayText}</option>`;
+                                spoolSelect.innerHTML += `<option value="${spool.id}" data-remaining="${spool.remaining}" data-available="${spool.available}">${formatSpoolOptionText(spool)}</option>`;
                             });
                             spoolSelect.disabled = false;
                             spoolSelect.value = spools[0].id;
                         } else {
+                            delete spoolSelect.dataset.filamentAvailable;
                             spoolSelect.innerHTML = '<option value="">Nessuna bobina</option>';
                         }
+                        checkWeightAndWarn(gramsInput);
                     });
 
-                } else { spoolSelect.innerHTML = '<option value="">Scegli un filamento</option>'; spoolSelect.classList.remove('is-empty'); }
+                } else {
+                    delete spoolSelect.dataset.filamentAvailable;
+                    spoolSelect.innerHTML = '<option value="">Scegli un filamento</option>';
+                    spoolSelect.classList.remove('is-empty');
+                    checkWeightAndWarn(gramsInput);
+                }
             }
             if (target.classList.contains('spool-select')) { checkWeightAndWarn(target.closest('.filament-row').querySelector('.grams-input')); }
         });
@@ -781,6 +862,7 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     printFileModalEl.querySelector('select[name="printer"]')?.addEventListener('change', function () {
         loadAndSelectPlate(this.value);
+        loadAndSelectNozzle(this.value);
     });
 
     function reopenProject(projectId) {

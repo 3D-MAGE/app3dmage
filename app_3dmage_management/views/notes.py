@@ -9,6 +9,7 @@ from django.forms.models import model_to_dict
 
 from ..models import Note, Filament, RawMaterial, Printer, WorkOrder
 from ..forms import NoteForm
+from ..utils import invalidate_navbar_badges_cache
 
 
 @login_required
@@ -75,6 +76,7 @@ def add_note(request):
     form = NoteForm(request.POST)
     if form.is_valid():
         note = form.save()
+        invalidate_navbar_badges_cache()
         if request.headers.get('HX-Request') or request.headers.get('x-requested-with') == 'XMLHttpRequest':
             return JsonResponse({'status': 'ok', 'id': note.id, 'title': note.title})
         return redirect('notes_dashboard')
@@ -101,6 +103,7 @@ def quick_add_note(request):
         priority=priority,
         due_date=due_date
     )
+    invalidate_navbar_badges_cache()
     return JsonResponse({'status': 'ok', 'id': note.id, 'title': note.title})
 
 
@@ -130,6 +133,7 @@ def edit_note(request, note_id):
     form = NoteForm(request.POST, instance=note)
     if form.is_valid():
         form.save()
+        invalidate_navbar_badges_cache()
         return JsonResponse({'status': 'ok'})
     return JsonResponse({'status': 'error', 'errors': form.errors.as_json()}, status=400)
 
@@ -144,6 +148,7 @@ def toggle_note(request, note_id):
     else:
         note.completed_at = None
     note.save()
+    invalidate_navbar_badges_cache()
     return JsonResponse({
         'status': 'ok',
         'is_completed': note.is_completed,
@@ -156,6 +161,7 @@ def toggle_note(request, note_id):
 def delete_note(request, note_id):
     note = get_object_or_404(Note, id=note_id)
     note.delete()
+    invalidate_navbar_badges_cache()
     if request.headers.get('HX-Request') or request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return JsonResponse({'status': 'ok'})
     return redirect('notes_dashboard')

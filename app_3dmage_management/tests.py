@@ -1056,6 +1056,334 @@ class TransferAccountingTests(TestCase):
             self.assertIsNone(r.context['all_movements'])
 
 
+class QuoteNotesTests(TestCase):
+    def setUp(self):
+        from django.contrib.auth.models import User
+        self.user = User.objects.create_user(username='quotetester', password='password')
+        self.client.force_login(self.user)
+        self.filament = Filament.objects.create(
+            material='PLA', color_code='01', brand='Bambu', color_name='Nero', color_hex='#000000'
+        )
+        self.spool = Spool.objects.create(
+            filament=self.filament, initial_weight_g=1000, cost=20.00, is_active=True
+        )
+
+    def test_quote_page_renders_notes_textarea(self):
+        res = self.client.get(reverse('quote_calculator'))
+        self.assertEqual(res.status_code, 200)
+        self.assertContains(res, 'id="quoteNotes"')
+
+    def test_save_and_load_quote_persists_notes(self):
+        import json
+        from .models import Quote
+
+        payload = {
+            'name': 'Preventivo Scatola',
+            'total_cost': 12.50,
+            'details': {
+                'name': 'Preventivo Scatola',
+                'quantity': 2,
+                'days': 0,
+                'hours': 3,
+                'minutes': 30,
+                'labor': 5,
+                'total_cost': 12.50,
+                'suggested_price': 35.00,
+                'notes': 'Usare infill 20% e supporto ad albero',
+                'materials': [{'filament_id': str(self.filament.id), 'grams': '50'}],
+            },
+        }
+        res = self.client.post(
+            reverse('save_quote'),
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+        self.assertEqual(res.status_code, 200)
+
+        quote = Quote.objects.get(name='Preventivo Scatola')
+        self.assertEqual(quote.details.get('notes'), 'Usare infill 20% e supporto ad albero')
+
+        res_details = self.client.get(reverse('get_quote_details', args=[quote.id]))
+        self.assertEqual(res_details.status_code, 200)
+        self.assertEqual(
+            res_details.json()['details']['notes'],
+            'Usare infill 20% e supporto ad albero',
+        )
+
+    def test_create_project_from_quote_copies_notes_and_handles_days(self):
+        import json
+
+        # 1. Con note e giorni > 0
+        payload_with_notes = {
+            'name': 'Ordine da Preventivo Note',
+            'quantity': 2,
+            'days': 1,
+            'hours': 0,
+            'minutes': 0,
+            'notes': 'Cliente Mario - consegna urgente con finitura opaca',
+            'materials': [{'filament_id': self.filament.id, 'grams': '40'}],
+        }
+        res = self.client.post(
+            reverse('create_project_from_quote'),
+            data=json.dumps(payload_with_notes),
+            content_type='application/json',
+        )
+        self.assertEqual(res.status_code, 200)
+        wo = WorkOrder.objects.get(name='Ordine da Preventivo Note')
+        self.assertIn('Cliente Mario - consegna urgente con finitura opaca', wo.notes)
+        self.assertIn('Creato da preventivo in data', wo.notes)
+
+        pf = PrintFile.objects.get(work_order=wo)
+        self.assertEqual(pf.print_time_seconds, 86400 * 2)
+
+        # 2. Senza note -> usa la nota di default senza righe vuote in testa
+        payload_no_notes = {
+            'name': 'Ordine da Preventivo Vuoto',
+            'quantity': 1,
+            'days': 0,
+            'hours': 1,
+            'minutes': 30,
+            'notes': '   ',
+            'materials': [{'filament_id': self.filament.id, 'grams': '20'}],
+        }
+        res2 = self.client.post(
+            reverse('create_project_from_quote'),
+            data=json.dumps(payload_no_notes),
+            content_type='application/json',
+        )
+        self.assertEqual(res2.status_code, 200)
+        wo2 = WorkOrder.objects.get(name='Ordine da Preventivo Vuoto')
+        self.assertTrue(wo2.notes.startswith('Creato da preventivo in data'))
+
+    def test_quote_raw_materials_api_persistence_and_order_creation(self):
+        import json
+        from decimal import Decimal
+        from .models import Quote, RawMaterial, RawMaterialPurchase, WorkOrderRawMaterial
+
+        rm_magnet = RawMaterial.objects.create(name='Magnete 6x3')
+        RawMaterialPurchase.objects.create(raw_material=rm_magnet, quantity=20, cost=Decimal('10.00'))
+        rm_ring = RawMaterial.objects.create(name='Anello Portachiavi')
+        RawMaterialPurchase.objects.create(raw_material=rm_ring, quantity=10, cost=Decimal('2.00'))
+
+        # 1. Pagina preventivi contiene la sezione e il template materie prime
+        res_page = self.client.get(reverse('quote_calculator'))
+        self.assertEqual(res_page.status_code, 200)
+        self.assertContains(res_page, 'id="raw-materials-container"')
+        self.assertContains(res_page, 'id="add-raw-material-btn"')
+        self.assertContains(res_page, 'id="raw-material-row-template"')
+
+        # 2. /api/costs/ espone le materie prime con costo medio e disponibilità
+        res_costs = self.client.get(reverse('api_get_costs'))
+        self.assertEqual(res_costs.status_code, 200)
+        costs_rms = {r['id']: r for r in res_costs.json()['raw_materials']}
+        self.assertIn(rm_magnet.id, costs_rms)
+        self.assertAlmostEqual(costs_rms[rm_magnet.id]['average_unit_cost'], 0.50, places=2)
+        self.assertEqual(costs_rms[rm_magnet.id]['available_quantity'], 20)
+
+        # 3. Salvataggio e caricamento preventivo con materie prime
+        quote_payload = {
+            'name': 'Preventivo Calamite',
+            'total_cost': 5.00,
+            'details': {
+                'name': 'Preventivo Calamite',
+                'quantity': 2,
+                'days': 0,
+                'hours': 1,
+                'minutes': 0,
+                'labor': 0,
+                'total_cost': 5.00,
+                'suggested_price': 15.00,
+                'notes': 'Incollare i magneti',
+                'materials': [{'filament_id': str(self.filament.id), 'grams': '30'}],
+                'raw_materials': [{'raw_material_id': str(rm_magnet.id), 'quantity': 2}],
+            },
+        }
+        res_save = self.client.post(
+            reverse('save_quote'),
+            data=json.dumps(quote_payload),
+            content_type='application/json',
+        )
+        self.assertEqual(res_save.status_code, 200)
+        quote = Quote.objects.get(name='Preventivo Calamite')
+        res_det = self.client.get(reverse('get_quote_details', args=[quote.id]))
+        self.assertEqual(res_det.status_code, 200)
+        self.assertEqual(
+            res_det.json()['details']['raw_materials'],
+            [{'raw_material_id': str(rm_magnet.id), 'quantity': 2}],
+        )
+
+        # 4. Creazione ordine copia e moltiplica le materie prime (e unisce righe duplicate)
+        create_payload = {
+            'name': 'Ordine Calamite',
+            'quantity': 3,
+            'days': 0,
+            'hours': 2,
+            'minutes': 0,
+            'materials': [{'filament_id': self.filament.id, 'grams': '25'}],
+            'raw_materials': [
+                {'raw_material_id': rm_magnet.id, 'quantity': 1},
+                {'raw_material_id': rm_magnet.id, 'quantity': 1},
+                {'raw_material_id': rm_ring.id, 'quantity': 1},
+            ],
+        }
+        res_create = self.client.post(
+            reverse('create_project_from_quote'),
+            data=json.dumps(create_payload),
+            content_type='application/json',
+        )
+        self.assertEqual(res_create.status_code, 200)
+        wo = WorkOrder.objects.get(name='Ordine Calamite')
+        wo_rms = {
+            worm.raw_material_id: worm.quantity
+            for worm in WorkOrderRawMaterial.objects.filter(work_order=wo)
+        }
+        self.assertEqual(wo_rms, {rm_magnet.id: 6, rm_ring.id: 3})
+
+        # 5. Materia prima inesistente -> HTTP 400 e nessun ordine orfano creato
+        wo_count_before = WorkOrder.objects.count()
+        bad_payload = {
+            'name': 'Ordine Fallito MP',
+            'quantity': 1,
+            'hours': 1,
+            'materials': [{'filament_id': self.filament.id, 'grams': '10'}],
+            'raw_materials': [{'raw_material_id': 999999, 'quantity': 1}],
+        }
+        res_bad = self.client.post(
+            reverse('create_project_from_quote'),
+            data=json.dumps(bad_payload),
+            content_type='application/json',
+        )
+        self.assertEqual(res_bad.status_code, 400)
+        self.assertEqual(WorkOrder.objects.count(), wo_count_before)
+
+
+class NozzleTests(TestCase):
+    def setUp(self):
+        from django.contrib.auth.models import User
+        from .models import Plate
+        self.user = User.objects.create_user(username='nozzletester', password='password')
+        self.client.force_login(self.user)
+        self.printer_default = Printer.objects.create(name='U1', power_consumption=150)
+        self.printer_mini = Printer.objects.create(
+            name='Bambu mini', power_consumption=120, available_nozzles='0.4, 0.2'
+        )
+        self.plate_smooth = Plate.objects.create(name='Liscio', printer=self.printer_mini)
+        self.filament = Filament.objects.create(
+            material='PLA', color_code='099', brand='ESU-M', color_name='Bianco matte', color_hex='#FFFFFF'
+        )
+        self.spool = Spool.objects.create(
+            filament=self.filament, initial_weight_g=1000, cost=20.00, is_active=True
+        )
+
+    def test_printer_available_nozzles_and_form_validation(self):
+        from .forms import PrinterForm
+
+        self.assertEqual(self.printer_default.available_nozzles, '0.4')
+        self.assertEqual(self.printer_default.get_nozzles_list(), ['0.4'])
+        self.assertEqual(self.printer_mini.get_nozzles_list(), ['0.4', '0.2'])
+
+        form_ok = PrinterForm({
+            'name': 'A1 Mini',
+            'power_consumption': 120,
+            'available_nozzles': '0.4mm; 0.2mm, 0.4',
+        })
+        self.assertTrue(form_ok.is_valid(), form_ok.errors)
+        self.assertEqual(form_ok.cleaned_data['available_nozzles'], '0.4, 0.2')
+
+        form_bad = PrinterForm({
+            'name': 'Bad',
+            'power_consumption': 120,
+            'available_nozzles': 'abc',
+        })
+        self.assertFalse(form_bad.is_valid())
+        self.assertIn('available_nozzles', form_bad.errors)
+
+    def test_ajax_load_nozzles(self):
+        res_def = self.client.get(reverse('ajax_load_nozzles'), {'printer_id': self.printer_default.id})
+        self.assertEqual(res_def.status_code, 200)
+        self.assertEqual(res_def.json()['nozzles'], ['0.4'])
+
+        res_mini = self.client.get(reverse('ajax_load_nozzles'), {'printer_id': self.printer_mini.id})
+        self.assertEqual(res_mini.status_code, 200)
+        self.assertEqual(res_mini.json()['nozzles'], ['0.4', '0.2'])
+
+    def test_print_file_nozzle_save_edit_clone_and_template(self):
+        import json
+        from .models import MasterPrintFile, MasterFilamentUsage
+
+        wo = WorkOrder.objects.create(name='Litofania', status=WorkOrder.Status.TODO)
+        res_add = self.client.post(
+            reverse('add_print_file'),
+            {
+                'work_order': wo.id,
+                'name': 'Litofan Nonna',
+                'printer': self.printer_mini.id,
+                'plate': self.plate_smooth.id,
+                'nozzle': '0.2',
+                'print_time_days': '0',
+                'print_time_hours': '2',
+                'print_time_minutes': '0',
+                'produced_quantity': '1',
+                'filament_data': json.dumps([{'spool_id': self.spool.id, 'grams': '58.8'}]),
+            },
+        )
+        self.assertEqual(res_add.status_code, 200)
+        pf = PrintFile.objects.get(work_order=wo, name='Litofan Nonna')
+        self.assertEqual(pf.nozzle, '0.2')
+
+        res_details = self.client.get(reverse('get_print_file_details', args=[pf.id]))
+        self.assertEqual(res_details.status_code, 200)
+        self.assertEqual(res_details.json()['nozzle'], '0.2')
+
+        res_clone = self.client.post(
+            reverse('clone_print_file'),
+            data=json.dumps({'file_id': pf.id, 'count': 1}),
+            content_type='application/json',
+        )
+        self.assertEqual(res_clone.status_code, 200)
+        cloned = PrintFile.objects.exclude(id=pf.id).get(work_order=wo)
+        self.assertEqual(cloned.nozzle, '0.2')
+
+        master = Project.objects.create(name='Master Nozzle')
+        mpf = MasterPrintFile.objects.create(
+            project=master,
+            name='Template 0.2',
+            printer=self.printer_mini,
+            plate=self.plate_smooth,
+            nozzle='0.2',
+            estimated_time_seconds=1800,
+        )
+        MasterFilamentUsage.objects.create(master_print_file=mpf, filament=self.filament, grams_used=15)
+        wo_from_tpl = master.create_work_order(quantity=1)
+        self.assertEqual(wo_from_tpl.print_files.get().nozzle, '0.2')
+
+    def test_print_queue_renders_nozzle_next_to_plate(self):
+        wo = WorkOrder.objects.create(name='Litofania Nonna Ike', status=WorkOrder.Status.PRINTING)
+        PrintFile.objects.create(
+            work_order=wo,
+            name='Litofan 02 Printing',
+            printer=self.printer_mini,
+            plate=self.plate_smooth,
+            nozzle='0.2',
+            status=PrintFile.Status.PRINTING,
+        )
+        PrintFile.objects.create(
+            work_order=wo,
+            name='Litofan 04 Queued',
+            printer=self.printer_mini,
+            plate=self.plate_smooth,
+            nozzle='0.4',
+            status=PrintFile.Status.TODO,
+        )
+        res = self.client.get(reverse('print_queue_board'))
+        self.assertEqual(res.status_code, 200)
+        html = res.content.decode('utf-8')
+        self.assertIn('Piatto: Liscio', html)
+        self.assertIn('Nozzle: 0.2mm', html)
+        self.assertIn('Nozzle: 0.4mm', html)
+
+
+
 
 
 

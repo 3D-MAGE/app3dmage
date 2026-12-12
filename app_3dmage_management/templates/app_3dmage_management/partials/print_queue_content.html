@@ -1,9 +1,8 @@
 {% load static %}
 <div id="print-queue-board-wrapper"
      hx-get="{% url 'print_queue_board' %}?v={{ server_version }}"
-     hx-trigger="every 10s"
-     hx-swap="outerHTML"
-     hx-indicator="#loading-overlay">
+     hx-trigger="every 30s [document.visibilityState === 'visible']"
+     hx-swap="outerHTML">
     
     <div class="kanban-board-container">
         {% for printer in printers %}
@@ -48,10 +47,20 @@
                             </div>
                             {% endfor %}
 
-                            {% if print_file.plate %}
-                            <div class="d-flex align-items-center text-white mt-2">
-                                <i class="bi bi-stack me-2"></i>
-                                <small>Piatto: {{ print_file.plate.name }}</small>
+                            {% if print_file.plate or print_file.nozzle %}
+                            <div class="d-flex align-items-center flex-wrap gap-3 text-white mt-2">
+                                {% if print_file.plate %}
+                                <span class="d-inline-flex align-items-center">
+                                    <i class="bi bi-stack me-2"></i>
+                                    <small>Piatto: {{ print_file.plate.name }}</small>
+                                </span>
+                                {% endif %}
+                                {% if print_file.nozzle %}
+                                <span class="d-inline-flex align-items-center {% if print_file.nozzle != '0.4' %}text-warning fw-bold{% endif %}">
+                                    <i class="bi bi-cone-striped me-1"></i>
+                                    <small>Nozzle: {{ print_file.nozzle }}mm</small>
+                                </span>
+                                {% endif %}
                             </div>
                             {% endif %}
 
@@ -76,7 +85,7 @@
                      data-url="{% url 'project_detail' print_file.work_order.id %}?from=queue&open_file_modal={{ print_file.id }}"
                      style="cursor: pointer;"
                      data-sort-priority="{% if 'URGENTE' in print_file.work_order.get_priority_display|upper %}1{% elif 'ALTA' in print_file.work_order.get_priority_display|upper %}2{% elif 'MEDIA' in print_file.work_order.get_priority_display|upper %}3{% else %}4{% endif %}"
-                     data-sort-material="{{ print_file.filament_usages.first.spool.filament.name|default:'z'|lower }}"
+                     data-sort-material="{{ print_file.sort_material }}"
                      >
                     <div class="kanban-card-header">
                         <em class="text-muted" title="{{ print_file.work_order.name }}">{{ print_file.work_order.name|truncatechars:30 }}</em>
@@ -97,10 +106,20 @@
                             </div>
                         </div>
                         {% endfor %}
-                        {% if print_file.plate %}
-                        <div class="d-flex align-items-center text-white mt-2">
-                            <i class="bi bi-stack me-2"></i>
-                            <small>Piatto: {{ print_file.plate.name }}</small>
+                        {% if print_file.plate or print_file.nozzle %}
+                        <div class="d-flex align-items-center flex-wrap gap-3 text-white mt-2">
+                            {% if print_file.plate %}
+                            <span class="d-inline-flex align-items-center">
+                                <i class="bi bi-stack me-2"></i>
+                                <small>Piatto: {{ print_file.plate.name }}</small>
+                            </span>
+                            {% endif %}
+                            {% if print_file.nozzle %}
+                            <span class="d-inline-flex align-items-center {% if print_file.nozzle != '0.4' %}text-warning fw-bold{% endif %}">
+                                <i class="bi bi-cone-striped me-1"></i>
+                                <small>Nozzle: {{ print_file.nozzle }}mm</small>
+                            </span>
+                            {% endif %}
                         </div>
                         {% endif %}
                         <div class="d-flex align-items-center text-white mt-2">

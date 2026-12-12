@@ -7,16 +7,19 @@ from django.contrib.auth.decorators import login_required
 from django.utils import timezone
 from django.db import transaction
 from django.db.models import F, Case, When, Value, DecimalField, Q
+from django.core.paginator import Paginator
 from django.forms.models import model_to_dict
 
 from ..models import StockItem, PaymentMethod, get_app_version, get_next_custom_id
 from ..forms import StockItemForm, ManualStockItemForm, SaleEditForm
+from ..utils import build_querystring
 
 @login_required
 def inventory_dashboard(request):
     current_server_version = get_app_version()
+    is_htmx = bool(request.headers.get('HX-Request'))
 
-    if request.headers.get('HX-Request'):
+    if is_htmx:
         client_version = request.GET.get('v')
         if client_version and client_version == current_server_version:
             return HttpResponse(status=204)
@@ -29,7 +32,9 @@ def inventory_dashboard(request):
     filters_applied = bool(search_query or status_filter)
     order_prefix = '-' if order == 'desc' else ''
 
-    stock_items_query = StockItem.objects.exclude(status='SOLD').select_related('work_order__category').annotate(
+    stock_items_query = StockItem.objects.exclude(status='SOLD').select_related(
+        'work_order', 'locked_by'
+    ).annotate(
         annotated_total_cost=F('material_cost') + F('labor_cost'),
         cost_per_unit=Case(
             When(quantity__gt=0, then=(F('material_cost') + F('labor_cost')) / F('quantity')),
@@ -46,28 +51,42 @@ def inventory_dashboard(request):
     if status_filter:
         stock_items_query = stock_items_query.filter(status=status_filter)
 
-    valid_sort_fields = ['custom_id', 'quantity', 'name', 'status', 'suggested_price', 'total_cost']
+    valid_sort_fields = [
+        'custom_id', 'quantity', 'name', 'status', 'suggested_price',
+        'annotated_total_cost', 'total_cost', 'created_at'
+    ]
     if sort_by not in valid_sort_fields:
         sort_by = 'created_at'
+    db_sort_field = 'annotated_total_cost' if sort_by == 'total_cost' else sort_by
 
-    stock_items = stock_items_query.order_by(f'{order_prefix}{sort_by}')
+    stock_items_ordered = stock_items_query.order_by(f'{order_prefix}{db_sort_field}', '-id')
+    paginator = Paginator(stock_items_ordered, 50)
+    stock_items = paginator.get_page(request.GET.get('page'))
+
+    sort_querystring = build_querystring(request.GET, exclude=('sort', 'order', 'page', 'v'))
+    page_querystring = build_querystring(request.GET, exclude=('page', 'v'))
 
     context = {
         'stock_items': stock_items,
-        'form': StockItemForm(),
-        'manual_form': ManualStockItemForm(),
-        'page_title': 'Magazzino',
-        'all_statuses': StockItem.Status.choices,
         'search_query': search_query,
         'status_filter': status_filter,
         'sort_by': sort_by,
         'order': order,
         'filters_applied': filters_applied,
         'server_version': current_server_version,
+        'sort_querystring': sort_querystring,
+        'page_querystring': page_querystring,
     }
 
-    if request.headers.get('HX-Request'):
+    if is_htmx:
         return render(request, 'app_3dmage_management/partials/inventory_table.html', context)
+
+    context.update({
+        'form': StockItemForm(),
+        'manual_form': ManualStockItemForm(),
+        'page_title': 'Magazzino',
+        'all_statuses': StockItem.Status.choices,
+    })
 
     return render(request, 'app_3dmage_management/inventory.html', context)
 
@@ -248,15 +267,17 @@ def export_stock_sales_csv(request):
         'ID Oggetto', 'ID Progetto Origine', 'Categoria Progetto', 'Nome Oggetto', 'Stato', 'Quantita',
         'Costo Materiali (€)', 'Costo Manodopera (€)', 'Costo Totale Produzione (€)',
         'Prezzo Vendita Suggerito (Unità) (€)', 'Data Creazione', 'Data Vendita',
-        'Prezzo Vendita Effettivo (Unità) (€)', 'Ricavo Totale (€)', 'Profitto (€)',
+        'Prezzo Vendita Effettivo (Unità) (€)', 'Ricavo Lordo (€)', 'Ricavo Netto (€)', 'Profitto Netto (€)',
         'Venduto a', 'Metodo Pagamento', 'Note'
     ])
 
     items = StockItem.objects.all().select_related('work_order__category', 'payment_method').order_by('status', '-created_at')
 
-    for item in items:
-        total_revenue = (item.sale_price or 0) * item.quantity
-        profit = total_revenue - (item.material_cost + item.labor_cost) if item.status == 'SOLD' else None
+    for item in items.iterator(chunk_size=500):
+        is_sold = item.status == 'SOLD'
+        gross_revenue = (item.sale_price or Decimal('0.00')) * item.quantity
+        net_revenue = item.get_net_revenue() if is_sold else None
+        net_profit = item.get_net_profit() if is_sold else None
 
         writer.writerow([
             item.custom_id or item.id,
@@ -272,10 +293,11 @@ def export_stock_sales_csv(request):
             item.created_at.strftime('%d/%m/%Y'),
             item.sold_at.strftime('%d/%m/%Y') if item.sold_at else '',
             f'{item.sale_price:.2f}'.replace('.', ',') if item.sale_price is not None else '',
-            f'{total_revenue:.2f}'.replace('.', ',') if item.status == 'SOLD' else '',
-            f'{profit:.2f}'.replace('.', ',') if profit is not None else '',
+            f'{gross_revenue:.2f}'.replace('.', ',') if is_sold else '',
+            f'{net_revenue:.2f}'.replace('.', ',') if net_revenue is not None else '',
+            f'{net_profit:.2f}'.replace('.', ',') if net_profit is not None else '',
             item.sold_to,
-            item.payment_method.name if item.payment_method else ('DA PAGARE' if item.status == 'SOLD' else ''),
+            item.payment_method.name if item.payment_method else ('DA PAGARE' if is_sold else ''),
             item.notes
         ])
 

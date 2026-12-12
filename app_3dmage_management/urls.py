@@ -180,6 +180,7 @@ urlpatterns = [
 
     # Viste AJAX
     path('ajax/load-plates/', views.load_plates, name='ajax_load_plates'),
+    path('ajax/load-nozzles/', views.load_nozzles, name='ajax_load_nozzles'),
     path('ajax/update_project_status/', views.update_project_status, name='update_project_status'),
     path('ajax/update_print_queue/', views.update_print_queue, name='update_print_queue'),
     path('ajax/stock_item/<int:item_id>/details/', views.get_stock_item_details, name='get_stock_item_details'),

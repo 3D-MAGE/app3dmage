@@ -5,7 +5,13 @@ from .models import (
     RawMaterial, RawMaterialPurchase, ProjectRawMaterial, WorkOrderRawMaterial, Note
 )
 import datetime
-from decimal import Decimal
+import re
+from decimal import Decimal, InvalidOperation
+
+def _normalize_nozzle_value(raw):
+    token = (raw or '').strip().lower().replace('mm', '').replace(',', '.').strip()
+    return token or '0.4'
+
 
 class WorkOrderForm(forms.ModelForm):
     class Meta:
@@ -65,9 +71,19 @@ class PrintFileForm(forms.ModelForm):
         required=False,
         widget=forms.NumberInput(attrs={'class': 'form-control'})
     )
+    nozzle = forms.CharField(
+        label="Nozzle",
+        required=False,
+        initial='0.4',
+        widget=forms.Select(attrs={'class': 'form-select'}, choices=[('0.4', '0.4 mm')]),
+    )
+
+    def clean_nozzle(self):
+        return _normalize_nozzle_value(self.cleaned_data.get('nozzle'))
+
     class Meta:
         model = PrintFile
-        fields = ['name', 'work_order', 'plate', 'printer', 'project_part', 'produced_quantity', 'actual_quantity']
+        fields = ['name', 'work_order', 'plate', 'printer', 'nozzle', 'project_part', 'produced_quantity', 'actual_quantity']
         widgets = {
             'name': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Inserire il nome del gcode'}),
             'work_order': forms.Select(attrs={'class': 'form-select'}),
@@ -185,9 +201,19 @@ class PrintFileEditForm(forms.ModelForm):
 
     print_time_hours = forms.IntegerField(label="Ore", min_value=0, required=False, widget=forms.NumberInput(attrs={'class': 'form-control', 'placeholder': 'Ore'}))
     print_time_minutes = forms.IntegerField(label="Minuti", min_value=0, max_value=59, required=False, widget=forms.NumberInput(attrs={'class': 'form-control', 'placeholder': 'Min'}))
+    nozzle = forms.CharField(
+        label="Nozzle",
+        required=False,
+        initial='0.4',
+        widget=forms.Select(attrs={'class': 'form-select'}, choices=[('0.4', '0.4 mm')]),
+    )
+
+    def clean_nozzle(self):
+        return _normalize_nozzle_value(self.cleaned_data.get('nozzle'))
+
     class Meta:
         model = PrintFile
-        fields = ['name', 'printer', 'plate', 'project_part', 'status', 'produced_quantity', 'actual_quantity']
+        fields = ['name', 'printer', 'plate', 'nozzle', 'project_part', 'status', 'produced_quantity', 'actual_quantity']
         widgets = {
             'name': forms.TextInput(attrs={'class': 'form-control'}),
             'printer': forms.Select(attrs={'class': 'form-select'}),
@@ -359,19 +385,40 @@ class CorrectBalanceForm(forms.Form):
 class PrinterForm(forms.ModelForm):
     class Meta:
         model = Printer
-        fields = ['name', 'model', 'power_consumption', 'tag']
+        fields = ['name', 'model', 'power_consumption', 'tag', 'available_nozzles']
         widgets = {
             'name': forms.TextInput(attrs={'class': 'form-control'}),
             'model': forms.TextInput(attrs={'class': 'form-control'}),
             'power_consumption': forms.NumberInput(attrs={'class': 'form-control'}),
             'tag': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Es. MK, A1'}),
+            'available_nozzles': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Es. 0.4 oppure 0.4, 0.2'}),
         }
-        labels = { 
-            'name': 'Nome Stampante', 
-            'model': 'Modello', 
+        labels = {
+            'name': 'Nome Stampante',
+            'model': 'Modello',
             'power_consumption': 'Consumo (Watt)',
-            'tag': 'Tag Breve (per filtri)'
+            'tag': 'Tag Breve (per filtri)',
+            'available_nozzles': 'Nozzle Disponibili (mm)',
         }
+
+    def clean_available_nozzles(self):
+        raw = (self.cleaned_data.get('available_nozzles') or '').strip()
+        if not raw:
+            return '0.4'
+        cleaned = []
+        for part in re.split(r'[;,\s]+', raw):
+            token = part.strip().lower().replace('mm', '').strip()
+            if not token:
+                continue
+            try:
+                val = Decimal(token)
+            except (InvalidOperation, ValueError):
+                raise forms.ValidationError(f"Diametro nozzle non valido: '{part}'. Usa valori numerici separati da virgola (es. 0.4, 0.2).")
+            if val <= 0:
+                raise forms.ValidationError("Il diametro del nozzle deve essere maggiore di zero.")
+            if token not in cleaned:
+                cleaned.append(token)
+        return ', '.join(cleaned) or '0.4'
 
 class PlateForm(forms.ModelForm):
     class Meta:
@@ -501,20 +548,31 @@ class MasterPrintFileForm(forms.ModelForm):
     estimated_time_days = forms.IntegerField(label="Giorni", min_value=0, required=False, widget=forms.NumberInput(attrs={'class': 'form-control', 'placeholder': 'G', 'value': 0}))
     estimated_time_hours = forms.IntegerField(label="Ore", min_value=0, required=False, widget=forms.NumberInput(attrs={'class': 'form-control', 'placeholder': 'Ore', 'value': 0}))
     estimated_time_minutes = forms.IntegerField(label="Minuti", min_value=0, max_value=59, required=False, widget=forms.NumberInput(attrs={'class': 'form-control', 'placeholder': 'Min', 'value': 0}))
-    
+    nozzle = forms.CharField(
+        label="Nozzle",
+        required=False,
+        initial='0.4',
+        widget=forms.Select(attrs={'class': 'form-select'}, choices=[('0.4', '0.4 mm')]),
+    )
+
+    def clean_nozzle(self):
+        return _normalize_nozzle_value(self.cleaned_data.get('nozzle'))
+
     class Meta:
         model = MasterPrintFile
-        fields = ['name', 'printer', 'plate', 'project_parts']
+        fields = ['name', 'printer', 'plate', 'nozzle', 'project_parts']
         widgets = {
             'name': forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Es. Scocca Inferiore'}),
             'printer': forms.Select(attrs={'class': 'form-select'}),
             'plate': forms.Select(attrs={'class': 'form-select'}),
+            'nozzle': forms.Select(attrs={'class': 'form-select'}),
             'project_parts': forms.SelectMultiple(attrs={'class': 'form-select'}),
         }
         labels = {
             'name': 'Nome File Template',
             'printer': 'Stampante',
             'plate': 'Piatto',
+            'nozzle': 'Nozzle',
             'project_parts': 'Parti Progetto',
         }
 

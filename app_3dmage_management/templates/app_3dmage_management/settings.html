@@ -66,6 +66,13 @@
                                 </ul>
                                 {% else %}<p class="text-muted small mb-0">Nessun piatto associato.</p>{% endif %}
                                 <button class="btn btn-sm btn-outline-success mt-3 add-plate-btn" data-printer-id="{{ printer.id }}" data-bs-toggle="modal" data-bs-target="#addPlateModal"><i class="bi bi-plus-lg"></i> Aggiungi Piatto</button>
+                                <hr class="border-secondary my-3">
+                                <h6 class="mb-2">Nozzle Disponibili</h6>
+                                <div class="d-flex flex-wrap gap-1">
+                                    {% for nz in printer.get_nozzles_list %}
+                                    <span class="badge {% if nz != '0.4' %}bg-warning text-dark{% else %}bg-secondary{% endif %}">{{ nz }} mm</span>
+                                    {% endfor %}
+                                </div>
                             </div>
 
                             <!-- Colonna Registro Manutenzioni -->

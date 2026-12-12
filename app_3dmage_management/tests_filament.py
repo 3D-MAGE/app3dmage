@@ -13,7 +13,7 @@ class FilamentWeightTests(TestCase):
         self.spool2 = Spool.objects.create(
             filament=self.filament, initial_weight_g=1000, identifier='B', cost=20
         )
-        self.wo = WorkOrder.objects.create(name="Test WO")
+        self.wo = WorkOrder.objects.create(name="Test WO", status=WorkOrder.Status.TODO)
 
     def test_available_weight_calculation(self):
         """Verifica che available_weight sottragga correttamente i lavori in coda."""
@@ -56,6 +56,80 @@ class FilamentWeightTests(TestCase):
 
         self.assertEqual(data[0]['id'], self.spool1.id)
         self.assertEqual(data[1]['id'], self.spool2.id)
+
+    def test_pending_weight_ignores_done_and_quote_work_orders(self):
+        """File TODO/PRINTING dentro ordini DONE o QUOTE non devono consumare la scorta virtuale."""
+        wo_done = WorkOrder.objects.create(name="Ordine Finito", status=WorkOrder.Status.DONE)
+        pf_orphan = PrintFile.objects.create(work_order=wo_done, name="Orphan TODO", status=PrintFile.Status.TODO)
+        FilamentUsage.objects.create(print_file=pf_orphan, spool=self.spool1, grams_used=Decimal('250.00'))
+
+        wo_quote = WorkOrder.objects.create(name="Ordine Preventivo", status=WorkOrder.Status.QUOTE)
+        pf_quote = PrintFile.objects.create(work_order=wo_quote, name="Quote TODO", status=PrintFile.Status.TODO)
+        FilamentUsage.objects.create(print_file=pf_quote, spool=self.spool1, grams_used=Decimal('300.00'))
+
+        wo_active = WorkOrder.objects.create(name="Ordine Attivo", status=WorkOrder.Status.TODO)
+        pf_active = PrintFile.objects.create(work_order=wo_active, name="Active TODO", status=PrintFile.Status.TODO)
+        FilamentUsage.objects.create(print_file=pf_active, spool=self.spool1, grams_used=Decimal('150.00'))
+
+        self.assertEqual(self.spool1.pending_weight, Decimal('150.00'))
+        self.assertEqual(self.spool1.available_weight, Decimal('850.00'))
+
+        annotated_spool = Spool.objects.with_weights().get(id=self.spool1.id)
+        self.assertEqual(annotated_spool.pending_weight, Decimal('150.00'))
+        self.assertEqual(annotated_spool.available_weight, Decimal('850.00'))
+
+    def test_api_get_filament_spools_sorts_best_first_and_ignores_negative_spool_drag(self):
+        from django.contrib.auth.models import User
+        from django.urls import reverse
+        import json
+
+        user = User.objects.create_user(username='spool_api_tester', password='secret')
+        self.client.force_login(user)
+
+        # Spool A: finita in negativo (-30g) ma ancora attiva
+        pf_over = PrintFile.objects.create(work_order=self.wo, name="Overuse", status=PrintFile.Status.DONE)
+        FilamentUsage.objects.create(print_file=pf_over, spool=self.spool1, grams_used=Decimal('1030.00'))
+
+        # Spool B: piena (1000g)
+        res = self.client.get(reverse('api_get_filament_spools', args=[self.filament.id]))
+        self.assertEqual(res.status_code, 200)
+        payload = json.loads(res.content)
+
+        # La bobina B (più disponibile) deve essere proposta per prima
+        self.assertEqual(payload['active_spools'][0]['id'], self.spool2.id)
+        self.assertEqual(payload['active_spools'][1]['id'], self.spool1.id)
+        # La bobina A negativa non deve ridurre i 1000g disponibili della bobina B
+        self.assertEqual(payload['filament_available'], 1000.0)
+
+    def test_api_get_costs_excludes_empty_inactive_or_negative_filaments(self):
+        from django.contrib.auth.models import User
+        from django.urls import reverse
+        import json
+
+        user = User.objects.create_user(username='costs_filter_tester', password='secret')
+        self.client.force_login(user)
+
+        fil_empty = Filament.objects.create(material='PLA', color_code='001', brand='NoSpool', color_hex='#111111')
+        fil_inactive = Filament.objects.create(material='PLA', color_code='002', brand='Inact', color_hex='#222222')
+        Spool.objects.create(filament=fil_inactive, initial_weight_g=1000, cost=20, is_active=False)
+
+        fil_zero = Filament.objects.create(material='PLA', color_code='003', brand='Zero', color_hex='#333333')
+        s_zero = Spool.objects.create(filament=fil_zero, initial_weight_g=500, cost=10, is_active=True)
+        pf_zero = PrintFile.objects.create(work_order=self.wo, name="Consume All", status=PrintFile.Status.DONE)
+        FilamentUsage.objects.create(print_file=pf_zero, spool=s_zero, grams_used=Decimal('500.00'))
+
+        fil_negative = Filament.objects.create(material='PLA', color_code='004', brand='Neg', color_hex='#444444')
+        s_neg = Spool.objects.create(filament=fil_negative, initial_weight_g=500, cost=10, is_active=True, weight_adjustment=Decimal('-600.00'))
+
+        res = self.client.get(reverse('api_get_costs'))
+        self.assertEqual(res.status_code, 200)
+        returned_ids = {item['id'] for item in json.loads(res.content)['filaments']}
+
+        self.assertIn(self.filament.id, returned_ids)
+        self.assertNotIn(fil_empty.id, returned_ids)
+        self.assertNotIn(fil_inactive.id, returned_ids)
+        self.assertNotIn(fil_zero.id, returned_ids)
+        self.assertNotIn(fil_negative.id, returned_ids)
 
 
 class FilamentFilterAndSearchTests(TestCase):

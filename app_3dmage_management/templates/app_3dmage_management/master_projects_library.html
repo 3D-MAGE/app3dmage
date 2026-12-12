@@ -71,7 +71,7 @@
         <div class="card bg-dark-card library-card h-100">
             <a href="{% url 'project_master_detail' project.pk %}" class="library-img-link">
                 {% if project.preview_image %}
-                <img src="{{ project.preview_image.url }}" alt="{{ project.name }}">
+                <img src="{{ project.preview_image.url }}" alt="{{ project.name }}" loading="lazy" decoding="async">
                 {% else %}
                 <div class="bg-dark d-flex align-items-center justify-content-center h-100 text-secondary">
                     <i class="bi bi-image" style="font-size: 3rem;"></i>
@@ -89,7 +89,7 @@
                     <i class="bi bi-box-fill me-1"></i> Output previsti: {{ project.outputs.all|sum_quantities }}
                 </p>
                 <p class="library-text text-center mb-3 small">
-                    <i class="bi bi-puzzle me-1"></i> {{ project.parts.count }} part{{ project.parts.count|pluralize:"e,i" }}
+                    <i class="bi bi-puzzle me-1"></i> {% with parts_count=project.parts.all|length %}{{ parts_count }} part{{ parts_count|pluralize:"e,i" }}{% endwith %}
                 </p>
                 <div class="d-flex justify-content-center gap-1 mt-auto">
                     {% with printers=project|get_project_printers %}
@@ -113,6 +113,26 @@
     </div>
     {% endfor %}
 </div>
+
+{% if projects.has_other_pages %}
+<nav aria-label="Paginazione libreria progetti" class="mt-2 mb-4">
+    <ul class="pagination pagination-sm justify-content-center mb-0">
+        {% if projects.has_previous %}
+        <li class="page-item">
+            <a class="page-link bg-dark text-light border-secondary" href="?page={{ projects.previous_page_number }}{% if page_querystring %}&{{ page_querystring }}{% endif %}">&laquo; Precedente</a>
+        </li>
+        {% endif %}
+        <li class="page-item disabled">
+            <span class="page-link bg-dark text-white-50 border-secondary">Pagina {{ projects.number }} di {{ projects.paginator.num_pages }} ({{ projects.paginator.count }} progetti)</span>
+        </li>
+        {% if projects.has_next %}
+        <li class="page-item">
+            <a class="page-link bg-dark text-light border-secondary" href="?page={{ projects.next_page_number }}{% if page_querystring %}&{{ page_querystring }}{% endif %}">Successiva &raquo;</a>
+        </li>
+        {% endif %}
+    </ul>
+</nav>
+{% endif %}
 
 <!-- Modal Aggiungi Master -->
 <div class="modal fade" id="addMasterModal" tabindex="-1">

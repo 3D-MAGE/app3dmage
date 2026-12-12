@@ -231,12 +231,12 @@
             </div>
             <div class="col">
                 <div class="info-label">Prezzo Suggerito</div>
-                <div class="info-value text-success fw-bold">{{ project.suggested_price|floatformat:2 }}€</div>
+                <div class="info-value text-success fw-bold">{{ suggested_price|floatformat:2 }}€</div>
             </div>
             <div class="col">
                 <div class="info-label">Quantità (Tot/Prod/Rim)</div>
                 <div class="info-value">
-                    <span class="text-white">{{ project.quantity }}</span> / <span class="text-success">{{ project.total_objects_printed }}</span> / <span class="{% if project.remaining_objects > 0 %}text-warning{% else %}text-muted{% endif %}">{{ project.remaining_objects }}</span>
+                    <span class="text-white">{{ project.quantity }}</span> / <span class="text-success">{{ completed_items_count }}</span> / <span class="{% if project.remaining_objects > 0 %}text-warning{% else %}text-muted{% endif %}">{{ project.remaining_objects }}</span>
                 </div>
             </div>
             <div class="col">
@@ -382,7 +382,12 @@
                             <i class="bi bi-puzzle me-1"></i>{{ file.project_part.name|default:"-" }}
                         </td>
                         <td><span class="badge" style="background-color: #ffa500; color: #000;">{{ file.printer.tag|default:"-" }}</span></td>
-                        <td>{{ file.plate.name|default:"-" }}</td>
+                        <td>
+                            {{ file.plate.name|default:"-" }}
+                            {% if file.nozzle %}
+                            <span class="badge {% if file.nozzle != '0.4' %}bg-warning text-dark{% else %}bg-secondary{% endif %} ms-1">{{ file.nozzle }}mm</span>
+                            {% endif %}
+                        </td>
                         <td class="text-center">{{ file.produced_quantity }}</td>
                         <td>
                             {% for usage in file.filament_usages.all %}
@@ -771,7 +776,9 @@
 
 {% block scripts %}
 <script id="project-detail-urls" data-api-filaments-url="{% url 'api_get_all_filaments' %}"
-    data-ajax-plates-url="{% url 'ajax_load_plates' %}" data-add-file-url="{% url 'add_print_file' %}"
+    data-ajax-plates-url="{% url 'ajax_load_plates' %}"
+    data-ajax-nozzles-url="{% url 'ajax_load_nozzles' %}"
+    data-add-file-url="{% url 'add_print_file' %}"
     data-clone-file-url="{% url 'clone_print_file' %}" data-file-url-base="/printfile/"
     data-project-id="{{ project.id }}" data-project-url-base="/project/"
     data-api-spools-url-base="{% url 'api_get_filament_spools' 0 %}" data-referer="{{ referer }}"
@@ -781,5 +788,5 @@
 
 
 <script src="https://cdn.jsdelivr.net/npm/tom-select@2.2.2/dist/js/tom-select.complete.min.js"></script>
-<script src="{% static 'js/work_order_detail.js' %}?v={% now 'U' %}" defer></script>
+<script src="{% static 'js/work_order_detail.js' %}" defer></script>
 {% endblock %}

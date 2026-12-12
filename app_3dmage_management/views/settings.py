@@ -8,12 +8,13 @@ from django.views.decorators.http import require_POST
 from django.contrib.auth.decorators import login_required
 from django.utils import timezone
 from django.forms.models import model_to_dict
-from django.db.models import Sum, Count, Subquery, OuterRef, IntegerField, DecimalField, ExpressionWrapper, F, Value
+from django.db.models import Sum, Count, Subquery, OuterRef, IntegerField, DecimalField, ExpressionWrapper, F, Value, Exists
 from django.db.models.functions import Coalesce
 
 from ..models import (
     Printer, Plate, Category, PaymentMethod, ExpenseCategory,
-    MaintenanceLog, GlobalSetting, PrintFile, Filament, WorkOrder
+    MaintenanceLog, GlobalSetting, PrintFile, Filament, WorkOrder,
+    Expense, StockItem, Spool, RawMaterial, get_global_setting
 )
 from ..forms import (
     PrinterForm, PlateForm, CategoryForm, PaymentMethodForm,
@@ -25,81 +26,43 @@ from .notifications import get_notification_settings, generate_smart_alerts
 
 @login_required
 def settings_dashboard(request):
-    # Get the year from the request, default to empty string if not present
     year_filter = request.GET.get('year', '')
 
-    # Retrieve global setting for electricity cost, with a default value
-    electricity_cost_obj, _ = GlobalSetting.objects.get_or_create(
-        key='electricity_cost_kwh',
-        defaults={'value': Decimal('0.25')}
-    )
-    electricity_cost_kwh = electricity_cost_obj.value
+    electricity_cost_kwh = get_global_setting('electricity_cost_kwh', Decimal('0.25'))
+    wear_tear_coeff = get_global_setting('wear_tear_coefficient', Decimal('0.10'))
 
-    # Get available years for the filter dropdown from completed orders
-    available_years_dates = WorkOrder.objects.filter(
-        status='DONE',
-        completed_at__isnull=False
-    ).dates('completed_at', 'year', order='DESC')
-    available_years = [d.year for d in available_years_dates]
-
-    # --- BUG FIX: Use Subqueries for accurate aggregation ---
-
-    # Subquery for calculating total print seconds, filtered by year if provided.
-    relevant_seconds_subquery = PrintFile.objects.filter(
-        printer=OuterRef('pk'),
-        status='DONE'
-    )
-    if year_filter and year_filter.isdigit():
-        relevant_seconds_subquery = relevant_seconds_subquery.filter(
-            work_order__completed_at__year=int(year_filter)
-        )
-    # Define the annotation within the subquery
-    relevant_seconds_subquery = relevant_seconds_subquery.values('printer').annotate(
-        total=Sum('print_time_seconds')
-    ).values('total')
-
-
-
-    # Main query for printers, now using the robust subqueries for aggregations
-    printers_query = Printer.objects.prefetch_related(
+    printers = Printer.objects.prefetch_related(
         'plates', 'maintenance_logs'
     ).annotate(
-        # Standard counts
         plate_count=Count('plates', distinct=True),
         maintenance_count=Count('maintenance_logs', distinct=True),
-
-        relevant_print_seconds=Coalesce(
-            Subquery(relevant_seconds_subquery, output_field=IntegerField()), 0
-        )
     ).order_by('name')
 
-    # Process printers to format the time values for display
-    printers = []
-    for printer in printers_query:
-        # Format the total/filtered print time
-        relevant_seconds = printer.relevant_print_seconds
-        h_relevant = relevant_seconds // 3600
-        m_relevant = (relevant_seconds % 3600) // 60
-        printer.relevant_print_time_formatted = f"{h_relevant} ore {m_relevant} min"
-
-        # Calculate electricity cost in Python for precision
-        relevant_hours = Decimal(relevant_seconds) / Decimal('3600.0')
-        printer_kw = Decimal(printer.power_consumption) / Decimal('1000.0')
-        printer.annotated_electricity_cost = relevant_hours * printer_kw * electricity_cost_kwh
-        printers.append(printer)
-
-
     categories = Category.objects.annotate(project_count=Count('workorder')).order_by('name')
-    payment_methods = PaymentMethod.objects.annotate(expense_count=Count('expense'), sale_count=Count('stockitem')).order_by('name')
+
+    # Subquery separate per evitare il prodotto cartesiano spese x vendite su PaymentMethod
+    expense_count_sub = (
+        Expense.objects.filter(payment_method=OuterRef('pk'))
+        .values('payment_method')
+        .annotate(c=Count('id'))
+        .values('c')
+    )
+    sale_count_sub = (
+        StockItem.objects.filter(payment_method=OuterRef('pk'))
+        .values('payment_method')
+        .annotate(c=Count('id'))
+        .values('c')
+    )
+    payment_methods = PaymentMethod.objects.annotate(
+        expense_count=Coalesce(Subquery(expense_count_sub, output_field=IntegerField()), 0),
+        sale_count=Coalesce(Subquery(sale_count_sub, output_field=IntegerField()), 0),
+    ).order_by('name')
+
     expense_categories = ExpenseCategory.objects.annotate(expense_count=Count('expense')).order_by('name')
 
-    wear_tear_obj, _ = GlobalSetting.objects.get_or_create(
-        key='wear_tear_coefficient',
-        defaults={'value': Decimal('0.10')}
-    )
     initial_data = {
-        'electricity_cost': electricity_cost_obj.value,
-        'wear_tear_coefficient': wear_tear_obj.value
+        'electricity_cost': electricity_cost_kwh,
+        'wear_tear_coefficient': wear_tear_coeff,
     }
     notif_cfg = get_notification_settings()
     notif_initial_data = {
@@ -125,7 +88,7 @@ def settings_dashboard(request):
         'general_settings_form': GeneralSettingsForm(initial=initial_data),
         'notification_settings_form': NotificationSettingsForm(initial=notif_initial_data),
         'page_title': 'Impostazioni',
-        'available_years': available_years,
+        'available_years': [],
         'selected_year': int(year_filter) if year_filter.isdigit() else None,
     }
     return render(request, 'app_3dmage_management/settings.html', context)
@@ -133,18 +96,10 @@ def settings_dashboard(request):
 
 @login_required
 def documentation_dashboard(request):
-    electricity_cost_obj, _ = GlobalSetting.objects.get_or_create(
-        key='electricity_cost_kwh',
-        defaults={'value': Decimal('0.25')}
-    )
-    wear_tear_obj, _ = GlobalSetting.objects.get_or_create(
-        key='wear_tear_coefficient',
-        defaults={'value': Decimal('0.10')}
-    )
     context = {
         'page_title': 'Documentazione',
-        'electricity_cost_kwh': electricity_cost_obj.value,
-        'wear_tear_coefficient': wear_tear_obj.value,
+        'electricity_cost_kwh': get_global_setting('electricity_cost_kwh', Decimal('0.25')),
+        'wear_tear_coefficient': get_global_setting('wear_tear_coefficient', Decimal('0.10')),
     }
     return render(request, 'app_3dmage_management/documentation.html', context)
 
@@ -336,8 +291,13 @@ def delete_category(request, pk):
 @login_required
 def delete_payment_method(request, pk):
     instance = get_object_or_404(PaymentMethod, pk=pk)
-    if instance.expense_set.exists() or instance.stockitem_set.exists():
-        return JsonResponse({'status': 'error', 'message': 'Metodo in uso in spese o vendite, impossibile eliminare.'}, status=400)
+    if (
+        instance.expense_set.exists()
+        or instance.stockitem_set.exists()
+        or instance.outgoing_transfers.exists()
+        or instance.incoming_transfers.exists()
+    ):
+        return JsonResponse({'status': 'error', 'message': 'Metodo in uso in spese, vendite o trasferimenti, impossibile eliminare.'}, status=400)
     instance.delete()
     return JsonResponse({'status': 'ok'})
 
@@ -363,19 +323,47 @@ def add_maintenance_log(request):
 
 @login_required
 def api_get_costs(request):
-    try:
-        cost_obj = GlobalSetting.objects.get(key='electricity_cost_kwh')
-        cost_kwh = cost_obj.value
-    except GlobalSetting.DoesNotExist:
-        cost_kwh = 0.25
+    cost_kwh = get_global_setting('electricity_cost_kwh', Decimal('0.25'))
+
+    weight_sub = (
+        Spool.objects.filter(filament=OuterRef('pk'))
+        .values('filament')
+        .annotate(total=Sum('initial_weight_g'))
+        .values('total')
+    )
+    cost_sub = (
+        Spool.objects.filter(filament=OuterRef('pk'))
+        .values('filament')
+        .annotate(total=Sum('cost'))
+        .values('total')
+    )
+
+    has_positive_active_spool = Exists(
+        Spool.objects.filter(filament=OuterRef('pk'), is_active=True)
+        .with_weights()
+        .filter(annotated_remaining_weight__gt=0)
+    )
+
+    filaments = (
+        Filament.objects.annotate(has_usable_spool=has_positive_active_spool)
+        .filter(has_usable_spool=True)
+        .annotate(
+            total_spool_weight=Coalesce(Subquery(weight_sub, output_field=IntegerField()), 0),
+            total_spool_cost=Coalesce(
+                Subquery(cost_sub, output_field=DecimalField(max_digits=12, decimal_places=2)),
+                Decimal('0.00'),
+            ),
+        )
+        .order_by('material', 'color_code')
+    )
 
     filaments_data = []
-    # Filtra solo i filamenti con bobbine attive e ordina per materiale e codice colore
-    filaments = Filament.objects.filter(spools__is_active=True).distinct().order_by('material', 'color_code')
     for f in filaments:
-        total_weight = f.spools.aggregate(total=Sum('initial_weight_g'))['total'] or 0
-        total_cost = f.spools.aggregate(total=Sum('cost'))['total'] or 0
-        cost_per_gram = (total_cost / total_weight) if total_weight > 0 else 0
+        cost_per_gram = (
+            (f.total_spool_cost / Decimal(f.total_spool_weight))
+            if f.total_spool_weight > 0
+            else Decimal('0.00')
+        )
         filaments_data.append({
             'id': f.id,
             'name': str(f),
@@ -387,19 +375,30 @@ def api_get_costs(request):
             'brand': f.brand,
         })
 
-    printers_data = []
-    printers = Printer.objects.all().order_by('name')
-    for p in printers:
-        printers_data.append({
+    printers_data = [
+        {
             'id': p.id,
             'name': p.name,
             'model': p.model or '',
             'power_consumption': p.power_consumption,
-            'tag': p.tag or ''
-        })
+            'tag': p.tag or '',
+        }
+        for p in Printer.objects.all().order_by('name')
+    ]
+
+    raw_materials_data = [
+        {
+            'id': rm.id,
+            'name': rm.name,
+            'average_unit_cost': float(rm.average_unit_cost),
+            'available_quantity': int(rm.available_quantity),
+        }
+        for rm in RawMaterial.objects.with_stock_info().order_by('name')
+    ]
 
     return JsonResponse({
         'electricity_cost_kwh': float(cost_kwh),
         'filaments': filaments_data,
-        'printers': printers_data
+        'printers': printers_data,
+        'raw_materials': raw_materials_data,
     })

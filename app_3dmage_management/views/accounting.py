@@ -4,15 +4,25 @@ from django.shortcuts import render, redirect, get_object_or_404
 from django.http import JsonResponse
 from django.views.decorators.http import require_POST
 from django.contrib.auth.decorators import login_required
-from django.core.paginator import Paginator
+from django.core.paginator import Paginator, Page
 from django.db import transaction
-from django.db.models import Sum, Q
+from django.db.models import Sum, Count, Q
 from django.forms.models import model_to_dict
 from django.utils import timezone
 
 from ..models import StockItem, Expense, ExpenseCategory, PaymentMethod, Transfer
 from ..forms import ExpenseForm, ManualIncomeForm, TransferForm, CorrectBalanceForm
 from ..utils import year_date_range, get_distinct_years_for_date, build_querystring
+
+
+class _CountedPaginator(Paginator):
+    def __init__(self, total_count, per_page):
+        super().__init__([], per_page)
+        self._total_count = total_count
+
+    @property
+    def count(self):
+        return self._total_count
 
 @login_required
 def accounting_dashboard(request):
@@ -81,9 +91,18 @@ def accounting_dashboard(request):
     expenses_qs = expenses_query.order_by('-expense_date', '-id')
     transfers_qs = transfers_query.order_by('-transfer_date', '-id')
 
-    total_income = income_items_qs.aggregate(total=Sum('annotated_net_revenue'))['total'] or Decimal('0.00')
-    total_expenses = expenses_qs.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
-    total_transfers = transfers_qs.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+    income_agg = income_items_qs.aggregate(total=Sum('annotated_net_revenue'), count=Count('id'))
+    expense_agg = expenses_qs.aggregate(total=Sum('amount'), count=Count('id'))
+    transfer_agg = transfers_qs.aggregate(total=Sum('amount'), count=Count('id'))
+
+    total_income = income_agg['total'] or Decimal('0.00')
+    total_expenses = expense_agg['total'] or Decimal('0.00')
+    total_transfers = transfer_agg['total'] or Decimal('0.00')
+
+    income_count = income_agg['count'] or 0
+    expenses_count = expense_agg['count'] or 0
+    transfers_count = transfer_agg['count'] or 0
+    all_movements_count = income_count + expenses_count + transfers_count
 
     profit = total_income - total_expenses
 
@@ -98,72 +117,92 @@ def accounting_dashboard(request):
             overrides={'payment_method': None if pm.is_selected else pm.id},
         )
 
-    income_items = Paginator(income_items_qs, 50).get_page(request.GET.get('income_page'))
-    expenses = Paginator(expenses_qs, 50).get_page(request.GET.get('expense_page'))
-    transfers = Paginator(transfers_qs, 50).get_page(request.GET.get('transfer_page'))
-
-    income_count = income_items.paginator.count
-    expenses_count = expenses.paginator.count
-    transfers_count = transfers.paginator.count
-    all_movements_count = income_count + expenses_count + transfers_count
-
+    page_size = 50
+    income_items = None
+    expenses = None
+    transfers = None
     all_movements = None
-    if active_tab == 'all':
+
+    if active_tab == 'income':
+        income_items = Paginator(income_items_qs, page_size).get_page(request.GET.get('income_page'))
+    elif active_tab == 'expenses':
+        expenses = Paginator(expenses_qs, page_size).get_page(request.GET.get('expense_page'))
+    elif active_tab == 'transfers':
+        transfers = Paginator(transfers_qs, page_size).get_page(request.GET.get('transfer_page'))
+    elif active_tab == 'all':
+        num_pages = max(1, (all_movements_count + page_size - 1) // page_size)
+        raw_page = request.GET.get('all_page')
+        try:
+            page_num = int(raw_page)
+        except (TypeError, ValueError):
+            page_num = 1
+        page_num = max(1, min(page_num, num_pages))
+
+        fetch_limit = page_num * page_size
         all_movements_list = []
-        for item in income_items_qs:
+
+        for item in income_items_qs.values(
+            'id', 'sold_at', 'name', 'sold_to', 'payment_method__name', 'notes', 'annotated_net_revenue'
+        )[:fetch_limit]:
             all_movements_list.append({
                 'type': 'income',
-                'id': item.id,
-                'date': item.sold_at,
-                'title': item.name,
-                'subtitle': item.sold_to,
-                'payment_method_name': item.payment_method.name if item.payment_method else '-',
+                'id': item['id'],
+                'date': item['sold_at'],
+                'title': item['name'],
+                'subtitle': item['sold_to'],
+                'payment_method_name': item['payment_method__name'] or '-',
                 'category_name': None,
-                'notes': item.notes,
-                'amount': item.annotated_net_revenue,
+                'notes': item['notes'],
+                'amount': item['annotated_net_revenue'],
                 'direction': 'in',
                 'row_action': 'reverse',
             })
-        for exp in expenses_qs:
+        for exp in expenses_qs.values(
+            'id', 'expense_date', 'description', 'payment_method__name', 'category__name', 'notes', 'amount'
+        )[:fetch_limit]:
             all_movements_list.append({
                 'type': 'expense',
-                'id': exp.id,
-                'date': exp.expense_date,
-                'title': exp.description,
+                'id': exp['id'],
+                'date': exp['expense_date'],
+                'title': exp['description'],
                 'subtitle': None,
-                'payment_method_name': exp.payment_method.name if exp.payment_method else '-',
-                'category_name': exp.category.name if exp.category else None,
-                'notes': exp.notes,
-                'amount': exp.amount,
+                'payment_method_name': exp['payment_method__name'] or '-',
+                'category_name': exp['category__name'],
+                'notes': exp['notes'],
+                'amount': exp['amount'],
                 'direction': 'out',
                 'row_action': 'edit-expense',
             })
-        for tr in transfers_qs:
-            source_name = tr.source.name if tr.source else '?'
-            dest_name = tr.destination.name if tr.destination else '?'
-            if payment_method_filter and str(tr.source_id) == str(payment_method_filter):
+        for tr in transfers_qs.values(
+            'id', 'transfer_date', 'source_id', 'source__name', 'destination_id', 'destination__name', 'notes', 'amount'
+        )[:fetch_limit]:
+            source_name = tr['source__name'] or '?'
+            dest_name = tr['destination__name'] or '?'
+            if payment_method_filter and str(tr['source_id']) == str(payment_method_filter):
                 direction = 'transfer_out'
-            elif payment_method_filter and str(tr.destination_id) == str(payment_method_filter):
+            elif payment_method_filter and str(tr['destination_id']) == str(payment_method_filter):
                 direction = 'transfer_in'
             else:
                 direction = 'transfer'
             all_movements_list.append({
                 'type': 'transfer',
-                'id': tr.id,
-                'date': tr.transfer_date,
+                'id': tr['id'],
+                'date': tr['transfer_date'],
                 'title': f"{source_name} → {dest_name}",
                 'source_name': source_name,
                 'destination_name': dest_name,
                 'subtitle': None,
                 'payment_method_name': None,
                 'category_name': None,
-                'notes': tr.notes,
-                'amount': tr.amount,
+                'notes': tr['notes'],
+                'amount': tr['amount'],
                 'direction': direction,
                 'row_action': 'edit-transfer',
             })
         all_movements_list.sort(key=lambda m: (m['date'] or datetime.date.min, m['id']), reverse=True)
-        all_movements = Paginator(all_movements_list, 50).get_page(request.GET.get('all_page'))
+        start = (page_num - 1) * page_size
+        page_items = all_movements_list[start:start + page_size]
+        all_movements = Page(page_items, page_num, _CountedPaginator(all_movements_count, page_size))
 
     clear_payment_method_qs = build_querystring(
         request.GET,

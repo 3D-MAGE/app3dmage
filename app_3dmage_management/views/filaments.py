@@ -9,7 +9,7 @@ from django.db.models import Sum, Count, F, Q, OuterRef, Subquery, IntegerField,
 from django.db.models.functions import Coalesce
 from django.forms.models import model_to_dict
 
-from ..models import Filament, Spool, FilamentUsage, Expense, ExpenseCategory
+from ..models import Filament, Spool, FilamentUsage, Expense, ExpenseCategory, PaymentMethod
 from ..forms import FilamentForm, SpoolForm, SpoolEditForm
 
 @login_required
@@ -99,7 +99,10 @@ def filament_dashboard(request):
     ).values('filament').annotate(s=Sum('weight_adjustment')).values('s')
 
     active_pending_weight_subquery = FilamentUsage.objects.filter(
-        spool__filament=OuterRef('pk'), spool__is_active=True, print_file__status__in=['TODO', 'PRINTING']
+        spool__filament=OuterRef('pk'),
+        spool__is_active=True,
+        print_file__status__in=['TODO', 'PRINTING'],
+        print_file__work_order__status__in=['TODO', 'PRINTING'],
     ).values('spool__filament').annotate(s=Sum('grams_used')).values('s')
 
     active_filaments_query = active_filaments_query.annotate(
@@ -208,9 +211,10 @@ def add_spool(request):
     return redirect('filament_dashboard')
 
 @require_POST
+@transaction.atomic
 @login_required
 def delete_spool(request, spool_id):
-    spool = get_object_or_404(Spool, id=spool_id)
+    spool = get_object_or_404(Spool.objects.select_related('filament'), id=spool_id)
     if spool.usages.exists():
         return JsonResponse({
             'status': 'error',
@@ -218,14 +222,17 @@ def delete_spool(request, spool_id):
         }, status=400)
 
     related_expense = Expense.objects.filter(
-        description=f"Acquisto bobina: {spool.filament}",
+        Q(description=f"Bobina {spool.filament} {spool}")
+        | Q(description=f"Acquisto bobina: {spool.filament}"),
         amount=spool.cost,
-        expense_date=spool.purchase_date
+        expense_date=spool.purchase_date,
     ).first()
 
-    if related_expense and related_expense.payment_method:
-        related_expense.payment_method.balance += related_expense.amount
-        related_expense.payment_method.save()
+    if related_expense:
+        if related_expense.payment_method_id:
+            pm = PaymentMethod.objects.select_for_update().get(id=related_expense.payment_method_id)
+            pm.balance += related_expense.amount
+            pm.save()
         related_expense.delete()
 
     spool.delete()
@@ -267,24 +274,22 @@ def delete_filament(request, filament_id):
 @login_required
 def get_spools_for_filament(request):
     filament_id = request.GET.get('filament_id')
-    # Filtra bobine attive e con peso disponibile > 0
-    # Ordiniamo per available_weight per proporre prima quelle più vuote
-    spools = Spool.objects.filter(filament_id=filament_id, is_active=True)
-    
-    # Python sorting because available_weight is a property
-    # Note: For large datasets, this might need optimization (e.g. annotation)
+    # Filtra bobine attive e con peso disponibile > 0 in una singola query annotata
+    spools = Spool.objects.filter(filament_id=filament_id, is_active=True).with_weights()
+
     active_spools = sorted(
         [s for s in spools if s.available_weight > 0],
         key=lambda x: x.available_weight
     )
 
-    spools_data = []
-    for spool in active_spools:
-        spools_data.append({
+    spools_data = [
+        {
             'id': spool.id,
             'purchase_date': spool.purchase_date.strftime('%d/%m/%Y'),
             'remaining': spool.available_weight
-        })
+        }
+        for spool in active_spools
+    ]
     return JsonResponse(spools_data, safe=False)
 
 def _handle_filament_data(request, print_file, filament_data_json, wasted_grams_str=None):
@@ -341,35 +346,44 @@ def api_get_all_filaments(request):
 
 @login_required
 def api_get_filament_spools(request, filament_id):
-    spools = Spool.objects.filter(filament_id=filament_id).order_by('identifier')
+    spools = list(
+        Spool.objects.filter(filament_id=filament_id)
+        .select_related('filament')
+        .with_weights()
+        .order_by('identifier')
+    )
+    if not spools:
+        get_object_or_404(Filament, id=filament_id)
+
     active_spools_data = []
     inactive_spools_data = []
+    filament_available = Decimal('0.00')
 
     for spool in spools:
-        # Usiamo le nuove proprietà del modello
         remaining = spool.remaining_weight
+        pending = spool.pending_weight
+        available = max(Decimal('0.00'), remaining - pending)
 
         spool_data = {
             'id': spool.id,
             'text': str(spool),
-            'remaining': float(spool.remaining_weight),
-            'available': float(spool.available_weight),
+            'remaining': float(remaining),
+            'available': float(available),
             'cost': f"{spool.cost}€",
             'purchase_link': spool.purchase_link,
             'is_active': spool.is_active
         }
 
         if spool.is_active:
-             active_spools_data.append(spool_data)
+            active_spools_data.append((spool_data, spool.identifier or ''))
+            filament_available += available
         else:
-             inactive_spools_data.append(spool_data)
+            inactive_spools_data.append(spool_data)
 
-
-    filament = get_object_or_404(Filament, id=filament_id)
-    active_spools = Spool.objects.filter(filament=filament, is_active=True)
-    total_physical = sum(s.remaining_weight for s in active_spools)
-    total_pending = sum(s.pending_weight for s in active_spools)
-    filament_available = max(Decimal('0.00'), total_physical - total_pending)
+    active_spools_data.sort(
+        key=lambda entry: (-entry[0]['available'], -entry[0]['remaining'], entry[1])
+    )
+    active_spools_data = [entry[0] for entry in active_spools_data]
 
     return JsonResponse({
         'active_spools': active_spools_data,

@@ -6,6 +6,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const title = document.getElementById('masterFileModalTitle');
         const printerSelect = document.getElementById('id_printer');
         const plateSelect = document.getElementById('id_plate');
+        const nozzleSelect = document.getElementById('id_nozzle');
         const filamentContainer = document.getElementById('master-filament-inputs-container');
         const addFilamentBtn = document.getElementById('add-master-filament-btn');
         const filamentDataInput = document.getElementById('master_filament_data_input');
@@ -81,6 +82,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 }
 
                 plateSelect.innerHTML = '<option value="">Seleziona Piatto</option>';
+                loadNozzles(null, '0.4');
                 filamentContainer.innerHTML = '';
                 addFilamentRow();
             } else {
@@ -108,6 +110,7 @@ document.addEventListener('DOMContentLoaded', function () {
                         if (data.printer) {
                             loadPlates(data.printer, data.plate);
                         }
+                        loadNozzles(data.printer, data.nozzle || '0.4');
 
                         filamentContainer.innerHTML = '';
                         if (data.filaments && data.filaments.length > 0) {
@@ -137,10 +140,41 @@ document.addEventListener('DOMContentLoaded', function () {
                 .catch(err => console.error("Errore caricamento piatti:", err));
         }
 
-        // Ensure plate loading works on manual change
+        function loadNozzles(printerId, selectedNozzle = null) {
+            if (!nozzleSelect) return;
+            const applyNozzles = (nozzles) => {
+                let list = (Array.isArray(nozzles) && nozzles.length > 0) ? [...nozzles] : ['0.4'];
+                if (selectedNozzle && !list.includes(selectedNozzle)) {
+                    list.push(selectedNozzle);
+                }
+                nozzleSelect.innerHTML = '';
+                list.forEach(nz => {
+                    const opt = document.createElement('option');
+                    opt.value = nz;
+                    opt.textContent = `${nz} mm`;
+                    nozzleSelect.appendChild(opt);
+                });
+                if (selectedNozzle) {
+                    nozzleSelect.value = selectedNozzle;
+                } else {
+                    nozzleSelect.value = list.includes('0.4') ? '0.4' : list[0];
+                }
+            };
+            if (!printerId) {
+                applyNozzles(['0.4']);
+                return;
+            }
+            fetch(`/ajax/load-nozzles/?printer_id=${printerId}`)
+                .then(r => r.json())
+                .then(data => applyNozzles(data.nozzles))
+                .catch(() => applyNozzles(['0.4']));
+        }
+
+        // Ensure plate and nozzle loading works on manual change
         if (printerSelect) {
             printerSelect.addEventListener('change', function () {
                 loadPlates(this.value);
+                loadNozzles(this.value);
             });
         }
 

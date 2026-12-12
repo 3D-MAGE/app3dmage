@@ -9,6 +9,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Carica il file .env solo se esiste
 dotenv.load_dotenv(BASE_DIR / '.env', override=True)
 
+IS_TESTING = 'test' in sys.argv or 'test_coverage' in sys.argv
+
 # --- Ambiente: Produzione o Sviluppo ---
 IS_PRODUCTION = 'PYTHONANYWHERE_DOMAIN' in os.environ
 
@@ -91,6 +93,7 @@ TEMPLATES = [
                 'django.template.context_processors.request',
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
+                'app_3dmage_management.context_processors.navbar_badges',
             ],
         },
     },
@@ -98,18 +101,60 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'project_3dmage.wsgi.application'
 
-# --- Database ---
-DATABASES = {
-    'default': dj_database_url.config(
-        default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}",
-        conn_max_age=600
-    )
+# --- Cache (in-RAM per worker singolo su PythonAnywhere Free) ---
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': '3dmage-default-cache',
+        'TIMEOUT': 300,
+        'OPTIONS': {'MAX_ENTRIES': 1000},
+    }
 }
+SMART_ALERTS_COOLDOWN_SECONDS = 0 if IS_TESTING else 600
 
-# Override the default SQLite configuration to add OPTIONS if it's SQLite
-if DATABASES['default']['ENGINE'] == 'django.db.backends.sqlite3':
+# --- Database ---
+MYSQL_NAME = os.environ.get('MYSQL_NAME', '').strip()
+MYSQL_USER = os.environ.get('MYSQL_USER', '').strip()
+MYSQL_PASSWORD = os.environ.get('MYSQL_PASSWORD', '')
+MYSQL_HOST = os.environ.get('MYSQL_HOST', '').strip()
+MYSQL_PORT = os.environ.get('MYSQL_PORT', '3306').strip() or '3306'
+
+if MYSQL_NAME and MYSQL_USER and MYSQL_HOST:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.mysql',
+            'NAME': MYSQL_NAME,
+            'USER': MYSQL_USER,
+            'PASSWORD': MYSQL_PASSWORD,
+            'HOST': MYSQL_HOST,
+            'PORT': MYSQL_PORT,
+            'CONN_MAX_AGE': 240,
+            'CONN_HEALTH_CHECKS': True,
+            'OPTIONS': {
+                'init_command': "SET sql_mode='STRICT_TRANS_TABLES'",
+                'charset': 'utf8mb4',
+            },
+        }
+    }
+else:
+    DATABASES = {
+        'default': dj_database_url.config(
+            default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}",
+            conn_max_age=240,
+            conn_health_checks=True,
+        )
+    }
+
+# Override database configuration per engine
+if DATABASES['default']['ENGINE'] == 'django.db.backends.mysql':
+    DATABASES['default']['CONN_MAX_AGE'] = 240
+    DATABASES['default']['CONN_HEALTH_CHECKS'] = True
     DATABASES['default'].setdefault('OPTIONS', {})
-    DATABASES['default']['OPTIONS']['timeout'] = 20 # Aumentato per ridurre i lock su Google Drive
+    DATABASES['default']['OPTIONS'].setdefault('init_command', "SET sql_mode='STRICT_TRANS_TABLES'")
+    DATABASES['default']['OPTIONS'].setdefault('charset', 'utf8mb4')
+elif DATABASES['default']['ENGINE'] == 'django.db.backends.sqlite3':
+    DATABASES['default'].setdefault('OPTIONS', {})
+    DATABASES['default']['OPTIONS']['timeout'] = 20  # Aumentato per ridurre i lock (niente WAL su NFS)
 
 
 # --- Password Validation ---
@@ -124,7 +169,7 @@ AUTH_PASSWORD_VALIDATORS = [
 STATIC_URL = 'static/'
 STATICFILES_DIRS = []
 STATIC_ROOT = BASE_DIR / 'staticfiles'
-if 'test' in sys.argv or 'test_coverage' in sys.argv:
+if IS_TESTING:
     STATICFILES_STORAGE = 'django.contrib.staticfiles.storage.StaticFilesStorage'
 else:
     STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'

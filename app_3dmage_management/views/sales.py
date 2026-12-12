@@ -3,12 +3,15 @@ from django.shortcuts import render, get_object_or_404, redirect
 from django.http import JsonResponse
 from django.views.decorators.http import require_POST
 from django.contrib.auth.decorators import login_required
+from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import F, Sum
+from django.db.models import Sum
 from django.db.models.functions import Coalesce
+from django.utils import timezone
 
 from ..models import StockItem, PaymentMethod
 from ..forms import SaleEditForm
+from ..utils import year_date_range, get_distinct_years_for_date, build_querystring
 
 @login_required
 def sales_dashboard(request):
@@ -19,6 +22,19 @@ def sales_dashboard(request):
     start_date = request.GET.get('start_date', '')
     end_date = request.GET.get('end_date', '')
 
+    current_year = timezone.now().year
+    available_years = sorted(
+        set(get_distinct_years_for_date(StockItem.objects.filter(status='SOLD', sold_at__isnull=False), 'sold_at'))
+        | {current_year},
+        reverse=True,
+    )
+
+    raw_year = request.GET.get('year')
+    if raw_year is None:
+        year_filter = 'all' if (start_date or end_date) else str(current_year)
+    else:
+        year_filter = raw_year.strip() or 'all'
+
     sort_by = request.GET.get('sort', 'sold_at')
     order = request.GET.get('order', 'desc')
     order_prefix = '-' if order == 'desc' else ''
@@ -26,6 +42,11 @@ def sales_dashboard(request):
     sold_items_query = StockItem.objects.filter(status='SOLD').with_net_values().select_related('work_order', 'payment_method')
 
     filter_summary_parts = []
+    if year_filter != 'all' and year_filter.isdigit():
+        y_start, y_end = year_date_range(int(year_filter))
+        sold_items_query = sold_items_query.filter(sold_at__gte=y_start, sold_at__lt=y_end)
+        filter_summary_parts.append(f'Anno: {year_filter}')
+
     if search_query:
         sold_items_query = sold_items_query.filter(name__icontains=search_query)
         filter_summary_parts.append(f'Nome: "{search_query}"')
@@ -55,14 +76,12 @@ def sales_dashboard(request):
 
     filter_summary = ", ".join(filter_summary_parts)
     filters_applied = bool(filter_summary_parts)
-    
+
     valid_sort_fields = ['sold_at', 'name', 'quantity', 'annotated_net_revenue', 'annotated_production_cost', 'annotated_net_profit', 'sold_to']
     if sort_by not in valid_sort_fields:
         sort_by = 'sold_at'
-    
-    # We apply order_by here
-    sold_items = sold_items_query.order_by(f'{order_prefix}{sort_by}')
 
+    # Totali calcolati su tutto il queryset filtrato (prima della paginazione)
     sales_totals = sold_items_query.aggregate(
         total_sales=Coalesce(Sum('annotated_net_revenue'), Decimal('0.00')),
         total_profit=Coalesce(Sum('annotated_net_profit'), Decimal('0.00'))
@@ -70,11 +89,20 @@ def sales_dashboard(request):
     total_sales = sales_totals['total_sales']
     total_profit = sales_totals['total_profit']
 
+    sold_items_ordered = sold_items_query.order_by(f'{order_prefix}{sort_by}', '-id')
+    paginator = Paginator(sold_items_ordered, 50)
+    sold_items = paginator.get_page(request.GET.get('page'))
+
+    sort_querystring = build_querystring(request.GET, exclude=('sort', 'order', 'page'))
+    page_querystring = build_querystring(request.GET, exclude=('page',))
+
     context = {
         'sold_items': sold_items,
         'page_title': 'Vendite',
         'all_payment_methods': PaymentMethod.objects.all(),
         'sale_edit_form': SaleEditForm(),
+        'available_years': available_years,
+        'year_filter': year_filter,
         'search_query': search_query,
         'start_date': start_date,
         'end_date': end_date,
@@ -85,7 +113,10 @@ def sales_dashboard(request):
         'order': order,
         'total_sales': total_sales,
         'total_profit': total_profit,
-        'filters_applied': bool(search_query or sold_to_filter or payment_method_filter or notes_filter or start_date or end_date),
+        'filter_summary': filter_summary,
+        'filters_applied': filters_applied,
+        'sort_querystring': sort_querystring,
+        'page_querystring': page_querystring,
     }
     return render(request, 'app_3dmage_management/sales.html', context)
 

@@ -1,9 +1,8 @@
 {% load static l10n %}
 <div id="active-projects-container" 
-     hx-get="{% url 'project_dashboard' %}?view=active&v={{ server_version }}&q={{ search_query|urlencode }}&status={{ status_filter|urlencode }}&category={{ category_filter|urlencode }}" 
-     hx-trigger="every 10s" 
-     hx-swap="outerHTML"
-     hx-indicator="#loading-overlay">
+     hx-get="{% url 'project_dashboard' %}?view=active&v={{ server_version }}&q={{ search_query|urlencode }}&status={{ status_filter|urlencode }}&category={{ category_filter|urlencode }}&sort_active={{ sort_active|urlencode }}&order_active={{ order_active|urlencode }}" 
+     hx-trigger="every 30s [document.visibilityState === 'visible']" 
+     hx-swap="outerHTML">
     
     <div class="d-flex justify-content-between align-items-center mt-3 mb-3 mobile-stack">
         <div class="dashboard-header-stats">

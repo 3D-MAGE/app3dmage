@@ -4,6 +4,7 @@ import time
 import shutil
 import tarfile
 import sqlite3
+import subprocess
 import datetime
 import urllib.request
 import urllib.parse
@@ -12,7 +13,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand
 
 class Command(BaseCommand):
-    help = "Esegue un backup automatico e coerente del database SQLite e della cartella media (con rotazione e supporto off-site)"
+    help = "Esegue un backup automatico e coerente del database (SQLite o MySQL) e della cartella media (con rotazione e supporto off-site)"
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -45,20 +46,69 @@ class Command(BaseCommand):
         self.stdout.write(self.style.NOTICE(f"Avvio procedura backup 3DMAGE ({timestamp})..."))
 
         try:
-            # 1. Backup sicuro e a caldo del Database SQLite
-            db_path = Path(settings.DATABASES['default']['NAME'])
-            if db_path.exists():
-                temp_db_copy = temp_dir / "db.sqlite3"
-                self.stdout.write(f"- Creazione snapshot atomico del database ({db_path.name})...")
-                
-                src = sqlite3.connect(str(db_path))
-                dst = sqlite3.connect(str(temp_db_copy))
-                with dst:
-                    src.backup(dst)
-                dst.close()
-                src.close()
+            # 1. Backup sicuro e a caldo del Database (SQLite o MySQL)
+            db_cfg = settings.DATABASES['default']
+            engine = db_cfg.get('ENGINE', '')
+
+            if 'sqlite3' in engine:
+                db_path = Path(db_cfg['NAME'])
+                if db_path.exists():
+                    temp_db_copy = temp_dir / "db.sqlite3"
+                    self.stdout.write(f"- Creazione snapshot atomico del database SQLite ({db_path.name})...")
+
+                    src = sqlite3.connect(str(db_path))
+                    dst = sqlite3.connect(str(temp_db_copy))
+                    with dst:
+                        src.backup(dst)
+                    dst.close()
+                    src.close()
+                else:
+                    self.stdout.write(self.style.WARNING(f"- File database non trovato in {db_path}"))
+            elif 'mysql' in engine:
+                host = db_cfg.get('HOST') or 'localhost'
+                port = str(db_cfg.get('PORT') or '').strip()
+                user = db_cfg.get('USER') or ''
+                password = db_cfg.get('PASSWORD') or ''
+                db_name = db_cfg.get('NAME') or ''
+
+                dump_path = temp_dir / "db_backup.sql"
+                self.stdout.write(f"- Export consistente del database MySQL ({db_name})...")
+
+                base_cmd = [
+                    'mysqldump',
+                    '--single-transaction',
+                    '--quick',
+                    '--no-tablespaces',
+                    '--triggers',
+                    '-h', host,
+                ]
+                if port:
+                    base_cmd.extend(['-P', port])
+                if user:
+                    base_cmd.extend(['-u', user])
+                cmd = base_cmd[:5] + ['--set-gtid-purged=OFF', '--column-statistics=0'] + base_cmd[5:] + [db_name]
+
+                env = os.environ.copy()
+                if password:
+                    env['MYSQL_PWD'] = password
+
+                with open(dump_path, 'wb') as dump_file:
+                    result = subprocess.run(cmd, stdout=dump_file, stderr=subprocess.PIPE, env=env)
+
+                if result.returncode != 0:
+                    err_msg = result.stderr.decode('utf-8', errors='replace').strip()
+                    err_lower = err_msg.lower()
+                    if 'unknown variable' in err_lower or 'unknown option' in err_lower:
+                        fallback_cmd = base_cmd + [db_name]
+                        with open(dump_path, 'wb') as dump_file:
+                            result = subprocess.run(fallback_cmd, stdout=dump_file, stderr=subprocess.PIPE, env=env)
+                        if result.returncode != 0:
+                            err_msg = result.stderr.decode('utf-8', errors='replace').strip()
+                            raise RuntimeError(f"mysqldump fallito (exit {result.returncode}): {err_msg}")
+                    else:
+                        raise RuntimeError(f"mysqldump fallito (exit {result.returncode}): {err_msg}")
             else:
-                self.stdout.write(self.style.WARNING(f"- File database non trovato in {db_path}"))
+                self.stdout.write(self.style.WARNING(f"- Engine database non supportato per backup automatico: {engine}"))
 
             # 2. Inclusione cartella Media (se presente)
             media_dir = Path(settings.MEDIA_ROOT)

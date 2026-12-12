@@ -124,7 +124,7 @@
                     {% endif %}
                     <div class="col">
                         <div class="info-label">Parti Oggetto</div>
-                        <div class="info-value text-info fw-bold">{{ project.parts.count }} part{{ project.parts.count|pluralize:"e,i" }}</div>
+                        <div class="info-value text-info fw-bold">{% with parts_count=project.parts.all|length %}{{ parts_count }} part{{ parts_count|pluralize:"e,i" }}{% endwith %}</div>
                     </div>
                 </div>
 
@@ -528,14 +528,20 @@
                         </div>
                     </div>
                     <div class="row mb-3">
-                        <div class="col-6">
+                        <div class="col-md-5">
                             <label class="form-label">Stampante</label>
                             {{ master_print_file_form.printer }}
                         </div>
-                        <div class="col-6">
+                        <div class="col-md-4">
                             <label class="form-label">Piatto</label>
                             <select name="plate" id="id_plate" class="form-select bg-dark text-white">
                                 <option value="">Seleziona Piatto</option>
+                            </select>
+                        </div>
+                        <div class="col-md-3">
+                            <label class="form-label">Nozzle</label>
+                            <select name="nozzle" id="id_nozzle" class="form-select bg-dark text-white">
+                                <option value="0.4" selected>0.4 mm</option>
                             </select>
                         </div>
                     </div>
@@ -661,5 +667,5 @@
 
 <script src="https://cdn.jsdelivr.net/npm/tom-select@2.2.2/dist/js/tom-select.complete.min.js"></script>
 {{ all_filaments_json|json_script:"all-filaments-data" }}
-<script src="{% static 'js/master_project_detail.js' %}?v={% now 'U' %}" defer></script>
+<script src="{% static 'js/master_project_detail.js' %}" defer></script>
 {% endblock %}

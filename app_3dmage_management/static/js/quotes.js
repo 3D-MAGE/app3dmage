@@ -1,11 +1,14 @@
 document.addEventListener('DOMContentLoaded', function() {
-    let costs = { electricity_cost_kwh: 0.25, filaments: [] };
+    let costs = { electricity_cost_kwh: 0.25, filaments: [], printers: [], raw_materials: [] };
     const AVG_PRINTER_WATTAGE = 150;
     const csrftoken = getCookie('csrftoken');
 
     const materialsContainer = document.getElementById('materials-container');
     const addMaterialBtn = document.getElementById('add-material-btn');
     const rowTemplate = document.getElementById('material-row-template');
+    const rawMaterialsContainer = document.getElementById('raw-materials-container');
+    const addRawMaterialBtn = document.getElementById('add-raw-material-btn');
+    const rawMaterialRowTemplate = document.getElementById('raw-material-row-template');
     const quoteNameInput = document.getElementById('quoteName');
     const pieceQuantityInput = document.getElementById('pieceQuantity');
     const printerSelect = document.getElementById('printerSelect');
@@ -13,6 +16,7 @@ document.addEventListener('DOMContentLoaded', function() {
     const printHoursInput = document.getElementById('printHours');
     const printMinutesInput = document.getElementById('printMinutes');
     const laborCostInput = document.getElementById('laborCost');
+    const quoteNotesInput = document.getElementById('quoteNotes');
     const resultTitle = document.getElementById('result-title');
     const costBreakdown = document.getElementById('cost-breakdown');
     const totalCostEl = document.getElementById('total-cost');
@@ -26,6 +30,15 @@ document.addEventListener('DOMContentLoaded', function() {
     const createProjectConfirmModal = new bootstrap.Modal(createProjectConfirmModalEl);
     const confirmCreateProjectBtn = document.getElementById('confirmCreateProjectBtn');
     const projectNameInModal = document.getElementById('projectNameInModal');
+
+    const escapeHtml = (str) => {
+        return String(str ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    };
 
     const getContrastYIQ = (hex) => {
         if (!hex) return 'white';
@@ -81,10 +94,30 @@ document.addEventListener('DOMContentLoaded', function() {
                     const materialCost = totalGrams * filament.cost_per_gram;
                     totalMaterialCost += materialCost;
                     const weightLabel = quantity > 1 ? `${totalGrams}g tot (${singleGrams}g/pz)` : `${singleGrams}g`;
-                    breakdownHtml += `<p class="d-flex justify-content-between mb-1"><span>${filament.name} <small class="text-muted">(${weightLabel})</small></span> <span>${materialCost.toFixed(2)}€</span></p>`;
+                    breakdownHtml += `<p class="d-flex justify-content-between mb-1"><span>${escapeHtml(filament.name)} <small class="text-muted">(${weightLabel})</small></span> <span>${materialCost.toFixed(2)}€</span></p>`;
                 }
             }
         });
+
+        let totalRawMaterialCost = 0;
+        if (rawMaterialsContainer) {
+            rawMaterialsContainer.querySelectorAll('.raw-material-row').forEach(row => {
+                const selectElement = row.querySelector('select');
+                const rawMaterialId = selectElement ? selectElement.value : '';
+                const singleQty = parseInt(row.querySelector('.raw-material-qty-input').value, 10) || 0;
+
+                if (rawMaterialId && singleQty > 0) {
+                    const rm = (costs.raw_materials || []).find(item => item.id == rawMaterialId);
+                    if (rm) {
+                        const totalQty = singleQty * quantity;
+                        const rmCost = totalQty * rm.average_unit_cost;
+                        totalRawMaterialCost += rmCost;
+                        const qtyLabel = quantity > 1 ? `${totalQty} pz tot (${singleQty}/pz)` : `x${singleQty}`;
+                        breakdownHtml += `<p class="d-flex justify-content-between mb-1"><span>${escapeHtml(rm.name)} <small class="text-muted">(${qtyLabel})</small></span> <span>${rmCost.toFixed(2)}€</span></p>`;
+                    }
+                }
+            });
+        }
 
         const singleLaborCost = parseFloat(laborCostInput.value) || 0;
         const totalLaborCost = singleLaborCost * quantity;
@@ -93,7 +126,7 @@ document.addEventListener('DOMContentLoaded', function() {
             breakdownHtml += `<p class="d-flex justify-content-between mb-1"><span>${laborLabel}</span> <span>${totalLaborCost.toFixed(2)}€</span></p>`;
         }
 
-        const totalProductionCost = electricityCost + totalMaterialCost;
+        const totalProductionCost = electricityCost + totalMaterialCost + totalRawMaterialCost;
         const totalCost = totalProductionCost + totalLaborCost;
 
         let suggestedPrice = 0;
@@ -194,6 +227,63 @@ document.addEventListener('DOMContentLoaded', function() {
         materialsContainer.appendChild(newRow);
     }
 
+    function addRawMaterialRow(usage = {}) {
+        if (!rawMaterialsContainer || !rawMaterialRowTemplate) return;
+
+        const newRow = rawMaterialRowTemplate.content.cloneNode(true).firstElementChild;
+        const selectContainer = newRow.querySelector('.raw-material-select-container');
+        const qtyInput = newRow.querySelector('.raw-material-qty-input');
+
+        const selectEl = document.createElement('select');
+        selectEl.classList.add('form-select');
+        selectEl.setAttribute('placeholder', 'Cerca materia prima...');
+        selectContainer.appendChild(selectEl);
+
+        const options = (costs.raw_materials || []).map(rm => ({
+            id: rm.id,
+            name: rm.name,
+            cost: rm.average_unit_cost,
+            available: rm.available_quantity
+        }));
+
+        const ts = new TomSelect(selectEl, {
+            options: options,
+            valueField: 'id',
+            labelField: 'name',
+            searchField: ['name'],
+            maxOptions: null,
+            placeholder: 'Cerca materia prima...',
+            render: {
+                option: function(data, escape) {
+                    return `<div>${escape(data.name)} <small class="text-muted">(~${parseFloat(data.cost).toFixed(2)}€/pz · disp: ${escape(String(data.available))})</small></div>`;
+                },
+                item: function(data, escape) {
+                    return `<div>${escape(data.name)}</div>`;
+                }
+            },
+            onChange: function() {
+                calculateAndDisplay();
+            }
+        });
+
+        if (usage.raw_material_id) {
+            ts.setValue(usage.raw_material_id);
+        }
+        if (usage.quantity) {
+            qtyInput.value = usage.quantity;
+        }
+
+        qtyInput.addEventListener('input', calculateAndDisplay);
+
+        newRow.querySelector('.remove-raw-material-row-btn').addEventListener('click', () => {
+            ts.destroy();
+            newRow.remove();
+            calculateAndDisplay();
+        });
+
+        rawMaterialsContainer.appendChild(newRow);
+    }
+
     function getQuoteData() {
         const quoteName = quoteNameInput.value.trim();
         const days = parseInt(printDaysInput.value, 10) || 0;
@@ -238,6 +328,35 @@ document.addEventListener('DOMContentLoaded', function() {
             return null;
         }
 
+        const rawMaterialsMap = new Map();
+        let hasInvalidRawMaterial = false;
+        if (rawMaterialsContainer) {
+            rawMaterialsContainer.querySelectorAll('.raw-material-row').forEach(row => {
+                const selectEl = row.querySelector('select');
+                const rawMaterialId = selectEl ? selectEl.value : '';
+                const qtyRaw = row.querySelector('.raw-material-qty-input').value;
+                const qty = parseInt(qtyRaw, 10);
+
+                if (rawMaterialId) {
+                    if (!Number.isFinite(qty) || qty <= 0) {
+                        hasInvalidRawMaterial = true;
+                    } else {
+                        const key = String(rawMaterialId);
+                        rawMaterialsMap.set(key, (rawMaterialsMap.get(key) || 0) + qty);
+                    }
+                }
+            });
+        }
+        if (hasInvalidRawMaterial) {
+            showToast('Inserisci una quantità valida per tutte le materie prime selezionate.', 'error');
+            return null;
+        }
+
+        const rawMaterials = Array.from(rawMaterialsMap.entries()).map(([raw_material_id, qty]) => ({
+            raw_material_id: raw_material_id,
+            quantity: qty
+        }));
+
         const quantity = parseInt(pieceQuantityInput ? pieceQuantityInput.value : 1, 10) || 1;
         return {
             name: quoteName,
@@ -249,7 +368,9 @@ document.addEventListener('DOMContentLoaded', function() {
             labor: labor,
             total_cost: parseFloat(totalCostEl.textContent.replace('€', '')),
             suggested_price: parseFloat(suggestedPriceEl.textContent.replace('€', '')),
-            materials: materials
+            notes: quoteNotesInput ? quoteNotesInput.value.trim() : '',
+            materials: materials,
+            raw_materials: rawMaterials
         };
     }
 
@@ -269,6 +390,9 @@ document.addEventListener('DOMContentLoaded', function() {
         calculateAndDisplay();
 
         addMaterialBtn.addEventListener('click', () => addMaterialRow());
+        if (addRawMaterialBtn) {
+            addRawMaterialBtn.addEventListener('click', () => addRawMaterialRow());
+        }
         if (pieceQuantityInput) pieceQuantityInput.addEventListener('input', calculateAndDisplay);
         quoteNameInput.addEventListener('input', calculateAndDisplay);
         printDaysInput.addEventListener('input', calculateAndDisplay);
@@ -363,12 +487,22 @@ document.addEventListener('DOMContentLoaded', function() {
                     printHoursInput.value = details.hours || 0;
                     printMinutesInput.value = details.minutes || 0;
                     laborCostInput.value = details.labor || 0;
+                    if (quoteNotesInput) quoteNotesInput.value = details.notes || '';
 
+                    materialsContainer.querySelectorAll('select').forEach(sel => sel.tomselect?.destroy());
                     materialsContainer.innerHTML = '';
                     if(details.materials && details.materials.length > 0) {
                         details.materials.forEach(mat => addMaterialRow(mat));
                     } else {
                         addMaterialRow();
+                    }
+
+                    if (rawMaterialsContainer) {
+                        rawMaterialsContainer.querySelectorAll('select').forEach(sel => sel.tomselect?.destroy());
+                        rawMaterialsContainer.innerHTML = '';
+                        if (details.raw_materials && details.raw_materials.length > 0) {
+                            details.raw_materials.forEach(rm => addRawMaterialRow(rm));
+                        }
                     }
 
                     setTimeout(() => {

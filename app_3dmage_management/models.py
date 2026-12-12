@@ -92,6 +92,21 @@ class Printer(models.Model):
     # NUOVO CAMPO: Data dell'ultimo reset del contatore di manutenzione
     last_maintenance_reset = models.DateTimeField(default=timezone.now, verbose_name="Ultimo Reset Manutenzione")
     tag = models.CharField(max_length=10, blank=True, null=True, verbose_name="Tag Stampante (es. MK, A1)")
+    available_nozzles = models.CharField(
+        max_length=100,
+        default='0.4',
+        verbose_name="Nozzle Disponibili (mm)",
+        help_text="Diametri separati da virgola, es: 0.4 oppure 0.4, 0.2",
+    )
+
+    def get_nozzles_list(self):
+        raw = (self.available_nozzles or '').replace(';', ',')
+        result = []
+        for part in raw.split(','):
+            token = part.strip().lower().replace('mm', '').replace(',', '.').strip()
+            if token and token not in result:
+                result.append(token)
+        return result or ['0.4']
 
 
     def __str__(self):
@@ -207,7 +222,10 @@ class Spool(models.Model):
         """Peso (g) impegnato per stampe in coda (TODO/PRINTING)."""
         if hasattr(self, 'annotated_pending_weight'):
             return Decimal(str(self.annotated_pending_weight or '0.00'))
-        return self.usages.filter(print_file__status__in=['TODO', 'PRINTING']).aggregate(total=Sum('grams_used'))['total'] or Decimal('0.00')
+        return self.usages.filter(
+            print_file__status__in=['TODO', 'PRINTING'],
+            print_file__work_order__status__in=['TODO', 'PRINTING'],
+        ).aggregate(total=Sum('grams_used'))['total'] or Decimal('0.00')
 
     @property
     def available_weight(self):
@@ -243,6 +261,32 @@ class Spool(models.Model):
             models.Index(fields=['filament', 'is_active'], name='spool_fil_active_idx'),
         ]
 
+def select_best_spool_for_filament(filament_id, grams_used, spools_cache):
+    """
+    Seleziona la bobina attiva ottimale per il filamento usando le annotazioni SQL
+    e aggiorna la disponibilità in memoria per evitare query N+1 nei cicli di creazione.
+    """
+    if filament_id not in spools_cache:
+        spools_cache[filament_id] = [
+            [s, s.available_weight]
+            for s in Spool.objects.filter(filament_id=filament_id, is_active=True).with_weights()
+        ]
+
+    entries = spools_cache[filament_id]
+    if not entries:
+        return None
+
+    needed = Decimal(str(grams_used or 0))
+    suitable = [entry for entry in entries if entry[1] >= needed]
+    if suitable:
+        chosen = min(suitable, key=lambda entry: entry[1])
+    else:
+        chosen = max(entries, key=lambda entry: entry[1])
+
+    chosen[1] = max(Decimal('0.00'), chosen[1] - needed)
+    return chosen[0]
+
+
 # Modello per i Progetti Master (Ricettario)
 class Project(models.Model):
     name = models.CharField(max_length=200, verbose_name="Nome Progetto")
@@ -275,22 +319,28 @@ class Project(models.Model):
             notes=notes or self.notes
         )
         
+        spools_cache = {}
+        master_files = (
+            self.master_print_files.select_related('plate')
+            .prefetch_related('project_parts', 'filament_usages__filament')
+        )
+
         # 2. Crea i PrintFile basandosi sui file Master
-        for mpf in self.master_print_files.all():
+        for mpf in master_files:
             # Otteniamo le parti a cui appartiene il file (o una lista con None se non ne ha)
             file_parts = list(mpf.project_parts.all())
             if not file_parts:
                 file_parts = [None]
-                
+
             for part in file_parts:
                 # Calcolo Moltiplicatore per il file (quanti set di pezzi servono)
                 # Per semplicità nel re-print rapido assumiamo 1 set se non diversamente specificato
                 file_multiplier = 1 # In create_from_template era math.ceil(batch_qty / mpf.produced_quantity)
-                
+
                 for i in range(file_multiplier):
                     multiplier_suffix = f" ({i+1})" if file_multiplier > 1 else ""
                     pf_name = f"{mpf.name}{multiplier_suffix}"
-                    
+
                     pf = PrintFile.objects.create(
                         work_order=new_wo,
                         master_print_file=mpf,
@@ -299,36 +349,28 @@ class Project(models.Model):
                         print_time_seconds=mpf.estimated_time_seconds,
                         printer_id=mpf.printer_id,
                         plate=mpf.plate,
+                        nozzle=mpf.nozzle or '0.4',
                         produced_quantity=mpf.produced_quantity,
                         status=PrintFile.Status.TODO
                     )
-                    
+
                     # 3. Crea FilamentUsage
                     for master_usage in mpf.filament_usages.all():
-                        target_filament = master_usage.filament
-                        
-                        # Selezione automatica bobina
-                        spools = Spool.objects.filter(filament=target_filament, is_active=True)
-                        suitable_spools = sorted(
-                            [s for s in spools if s.available_weight >= master_usage.grams_used],
-                            key=lambda x: x.available_weight
+                        spool = select_best_spool_for_filament(
+                            master_usage.filament_id,
+                            master_usage.grams_used,
+                            spools_cache,
                         )
-                        
-                        spool = None
-                        if suitable_spools:
-                            spool = suitable_spools[0]
-                        else:
-                            spool = sorted(list(spools), key=lambda x: x.available_weight, reverse=True)[0] if spools.exists() else None
-                        
+
                         if spool:
                             FilamentUsage.objects.create(
                                 print_file=pf,
                                 spool=spool,
                                 grams_used=master_usage.grams_used
                             )
-        
+
         # Copia le materie prime del Progetto Master all'Ordine di Lavoro
-        for pm_rm in self.raw_materials.all():
+        for pm_rm in self.raw_materials.select_related('raw_material'):
             WorkOrderRawMaterial.objects.create(
                 work_order=new_wo,
                 raw_material=pm_rm.raw_material,
@@ -385,6 +427,7 @@ class MasterPrintFile(models.Model):
     estimated_time_seconds = models.PositiveIntegerField(default=0)
     printer = models.ForeignKey(Printer, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="Stampante")
     plate = models.ForeignKey(Plate, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="Piatto")
+    nozzle = models.CharField(max_length=10, default='0.4', blank=True, verbose_name="Nozzle (mm)")
     produced_quantity = models.PositiveIntegerField(default=1, verbose_name="Oggetti per Stampa")
     
     def save(self, *args, **kwargs):
@@ -531,7 +574,7 @@ class WorkOrder(models.Model):
     @property
     def filament_summary(self):
         filament_names = Filament.objects.filter(
-            spools__usages__print_file__project=self
+            spools__usages__print_file__work_order=self
         ).distinct().values_list('material', 'color_code', 'brand')
         return ", ".join([f"{mat}-{col}-{brand}" for mat, col, brand in filament_names])
 
@@ -770,6 +813,7 @@ class PrintFile(models.Model):
     created_at = models.DateTimeField(default=timezone.now, verbose_name="Data Creazione")
     printer = models.ForeignKey(Printer, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="Stampante Usata", related_name="print_files")
     plate = models.ForeignKey(Plate, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="Piatto Usato")
+    nozzle = models.CharField(max_length=10, default='0.4', blank=True, verbose_name="Nozzle (mm)")
     print_time_seconds = models.PositiveIntegerField(default=0, verbose_name="Tempo di Stampa (secondi)")
     spools = models.ManyToManyField('Spool', through='FilamentUsage', related_name="print_files_usage")
     status = models.CharField(max_length=15, choices=Status.choices, default=Status.TODO, verbose_name="Status Stampa", db_index=True)
@@ -858,50 +902,110 @@ class StockItemQuerySet(models.QuerySet):
     def with_net_values(self):
         """
         Annotates net revenue and net profit at the DB level.
-        Logic:
+        Logic matches StockItem.get_net_revenue() (fee rounded half-up to 2 decimals via integer bps):
         - Satispay Business:
-            - Storico (sold_at < 2026-09-04): 1% fee (0.99 multiplier)
+            - Storico (sold_at < 2026-09-04): 1% fee (100 bps)
             - Da 2026-09-04 (o privo di sold_at):
-                - Pagamenti < 10€: 0% fee (1.0 multiplier)
-                - Pagamenti >= 10€: 0.95% fee (0.9905 multiplier)
-        - SumUp / Sum Up: 1.95% fee (0.9805 multiplier)
-        - Others: 0 fee (1.0 multiplier)
+                - Pagamenti < 10€: 0% fee (0 bps)
+                - Pagamenti >= 10€: 0.95% fee (95 bps)
+        - SumUp / Sum Up: 1.95% fee (195 bps)
+        - Others: 0 fee (0 bps)
         """
-        from django.db.models import FloatField, DecimalField, Q
+        from django.db.models import BigIntegerField, DecimalField, ExpressionWrapper, IntegerField, Q
+        from django.db.models.functions import Cast, Floor, Round
+
         effective_date = datetime.date(2026, 9, 4)
         return self.annotate(
             # Coalesce to avoid null results in math
-            safe_sale_price=Case(When(sale_price__isnull=True, then=Value(0)), default=F('sale_price'), output_field=DecimalField(max_digits=10, decimal_places=2)),
-            annotated_production_cost=F('material_cost') + F('labor_cost'),
+            safe_sale_price=Case(
+                When(sale_price__isnull=True, then=Value(Decimal('0.00'))),
+                default=F('sale_price'),
+                output_field=DecimalField(max_digits=10, decimal_places=2),
+            ),
+            annotated_production_cost=ExpressionWrapper(
+                F('material_cost') + F('labor_cost'),
+                output_field=DecimalField(max_digits=10, decimal_places=2),
+            ),
         ).annotate(
-            annotated_total_gross=F('safe_sale_price') * F('quantity'),
+            annotated_total_gross=ExpressionWrapper(
+                F('safe_sale_price') * F('quantity'),
+                output_field=DecimalField(max_digits=12, decimal_places=2),
+            ),
         ).annotate(
-            multiplier=Case(
+            annotated_gross_cents=Cast(
+                Round(
+                    ExpressionWrapper(
+                        F('annotated_total_gross') * Value(100),
+                        output_field=DecimalField(max_digits=14, decimal_places=2),
+                    ),
+                    0,
+                    output_field=DecimalField(max_digits=14, decimal_places=0),
+                ),
+                output_field=BigIntegerField(),
+            ),
+            fee_bps=Case(
+                When(payment_method__isnull=True, then=Value(0)),
                 When(
                     Q(payment_method__name__icontains='satispay business') & Q(sold_at__lt=effective_date),
-                    then=Value(0.99)
+                    then=Value(100),
                 ),
                 When(
-                    Q(payment_method__name__icontains='satispay business') & (Q(sold_at__gte=effective_date) | Q(sold_at__isnull=True)) & Q(annotated_total_gross__lt=Decimal('10.00')),
-                    then=Value(1.0)
+                    Q(payment_method__name__icontains='satispay business')
+                    & (Q(sold_at__gte=effective_date) | Q(sold_at__isnull=True))
+                    & Q(annotated_total_gross__lt=Decimal('10.00')),
+                    then=Value(0),
                 ),
                 When(
-                    Q(payment_method__name__icontains='satispay business') & (Q(sold_at__gte=effective_date) | Q(sold_at__isnull=True)) & Q(annotated_total_gross__gte=Decimal('10.00')),
-                    then=Value(0.9905)
+                    Q(payment_method__name__icontains='satispay business')
+                    & (Q(sold_at__gte=effective_date) | Q(sold_at__isnull=True))
+                    & Q(annotated_total_gross__gte=Decimal('10.00')),
+                    then=Value(95),
                 ),
-                When(payment_method__name__icontains='sumup', then=Value(0.9805)),
-                When(payment_method__name__icontains='sum up', then=Value(0.9805)),
-                default=Value(1.0),
-                output_field=FloatField()
-            )
+                When(payment_method__name__icontains='sumup', then=Value(195)),
+                When(payment_method__name__icontains='sum up', then=Value(195)),
+                default=Value(0),
+                output_field=IntegerField(),
+            ),
         ).annotate(
-            annotated_net_revenue=Case(
-                When(payment_method__isnull=True, then=F('annotated_total_gross')),
-                default=F('annotated_total_gross') * F('multiplier'),
-                output_field=DecimalField(max_digits=10, decimal_places=2)
-            )
+            annotated_fee_cents=Case(
+                When(fee_bps=0, then=Value(0)),
+                default=Cast(
+                    Floor(
+                        ExpressionWrapper(
+                            (F('annotated_gross_cents') * F('fee_bps') + Value(5000)) / Value(10000),
+                            output_field=DecimalField(max_digits=14, decimal_places=4),
+                        )
+                    ),
+                    output_field=BigIntegerField(),
+                ),
+                output_field=BigIntegerField(),
+            ),
         ).annotate(
-            annotated_net_profit=F('annotated_net_revenue') - F('annotated_production_cost')
+            annotated_fee=Round(
+                ExpressionWrapper(
+                    F('annotated_fee_cents') * Value(Decimal('0.01')),
+                    output_field=DecimalField(max_digits=12, decimal_places=4),
+                ),
+                2,
+                output_field=DecimalField(max_digits=10, decimal_places=2),
+            ),
+        ).annotate(
+            annotated_net_revenue=Round(
+                ExpressionWrapper(
+                    F('annotated_total_gross') - F('annotated_fee'),
+                    output_field=DecimalField(max_digits=10, decimal_places=2),
+                ),
+                2,
+                output_field=DecimalField(max_digits=10, decimal_places=2),
+            ),
+            annotated_net_profit=Round(
+                ExpressionWrapper(
+                    F('annotated_total_gross') - F('annotated_fee') - F('annotated_production_cost'),
+                    output_field=DecimalField(max_digits=10, decimal_places=2),
+                ),
+                2,
+                output_field=DecimalField(max_digits=10, decimal_places=2),
+            ),
         )
 
 # Modello per gli Oggetti a Magazzino
@@ -1245,6 +1349,12 @@ class RawMaterial(models.Model):
 
     @property
     def average_unit_cost(self):
+        if hasattr(self, 'annotated_total_cost') and hasattr(self, 'annotated_total_purchased'):
+            total_qty = self.annotated_total_purchased or 0
+            if total_qty == 0:
+                return Decimal('0.00')
+            total_cost = Decimal(str(self.annotated_total_cost or '0.00'))
+            return (total_cost / Decimal(total_qty)).quantize(Decimal('0.01'))
         if hasattr(self, 'annotated_average_unit_cost'):
             val = self.annotated_average_unit_cost
             if val is None:

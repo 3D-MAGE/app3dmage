@@ -26,8 +26,19 @@ def duration_format(value):
 @register.filter
 def get_project_printers(project):
     """
-    Returns a list of distinct printer names for a project.
+    Returns a list of distinct printer dicts for a project, reusing prefetched master_print_files when available.
     """
+    if 'master_print_files' in getattr(project, '_prefetched_objects_cache', {}):
+        unique = {}
+        for mpf in project.master_print_files.all():
+            if mpf.printer_id and mpf.printer_id not in unique:
+                unique[mpf.printer_id] = {
+                    'id': mpf.printer.id,
+                    'name': mpf.printer.name,
+                    'tag': mpf.printer.tag,
+                }
+        return list(unique.values())
+
     printers = project.master_print_files.exclude(printer=None).values('printer__id', 'printer__name', 'printer__tag').distinct()
     unique = {}
     for p in printers:

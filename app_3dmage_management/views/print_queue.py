@@ -7,7 +7,7 @@ from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.db.models import Sum, Q, Prefetch
 
-from ..models import PrintFile, Printer, Plate, Spool, FilamentUsage, get_app_version
+from ..models import PrintFile, Printer, Plate, Spool, FilamentUsage, get_app_version, bump_global_version
 
 @login_required
 def print_queue_board(request):
@@ -41,6 +41,13 @@ def print_queue_board(request):
 
     printers_list = []
     for printer in printers_qs:
+        for f in printer.queued_files:
+            usages = list(f.filament_usages.all())
+            first_usage = usages[0] if usages else None
+            if first_usage and first_usage.spool and first_usage.spool.filament:
+                f.sort_material = str(first_usage.spool.filament).lower()
+            else:
+                f.sort_material = 'z'
         printing_file = next((f for f in printer.queued_files if f.status == 'PRINTING'), None)
         todo_files = [f for f in printer.queued_files if f.status == 'TODO']
         total_seconds = printer.total_queued_seconds or 0
@@ -61,14 +68,28 @@ def print_queue_board(request):
     return render(request, 'app_3dmage_management/print_queue.html', context)
 
 @require_POST
+@transaction.atomic
 @login_required
 def update_print_queue(request):
     try:
         data = json.loads(request.body)
         printer_id, ordered_file_ids = data.get('printer_id'), data.get('file_ids', [])
-        PrintFile.objects.filter(id__in=ordered_file_ids).update(printer_id=printer_id)
-        for index, file_id in enumerate(ordered_file_ids):
-            PrintFile.objects.filter(id=file_id).update(queue_position=index)
+        if ordered_file_ids:
+            files_by_id = PrintFile.objects.in_bulk(ordered_file_ids)
+            files_to_update = []
+            for index, file_id in enumerate(ordered_file_ids):
+                try:
+                    fid = int(file_id)
+                except (TypeError, ValueError):
+                    continue
+                pf = files_by_id.get(fid)
+                if pf is not None:
+                    pf.printer_id = printer_id
+                    pf.queue_position = index
+                    files_to_update.append(pf)
+            if files_to_update:
+                PrintFile.objects.bulk_update(files_to_update, ['printer_id', 'queue_position'])
+                bump_global_version()
         return JsonResponse({'status': 'ok', 'message': 'Coda di stampa aggiornata.'})
     except Exception as e:
         return JsonResponse({'status': 'error', 'message': str(e)}, status=400)
@@ -82,6 +103,17 @@ def load_plates(request):
         return JsonResponse(list(plates), safe=False)
     except (ValueError, TypeError):
         return JsonResponse([], safe=False)
+
+
+@login_required
+def load_nozzles(request):
+    printer_id = request.GET.get('printer_id')
+    try:
+        printer = Printer.objects.filter(id=printer_id).first() if printer_id else None
+        nozzles = printer.get_nozzles_list() if printer else ['0.4']
+        return JsonResponse({'nozzles': nozzles})
+    except (ValueError, TypeError):
+        return JsonResponse({'nozzles': ['0.4']})
 
 @require_POST
 @transaction.atomic
@@ -114,6 +146,7 @@ def set_print_file_status(request, file_id):
 
         # Sincronizza lo stato dell'ordine associato
         file_to_update.work_order.sync_status()
+        bump_global_version()
 
         return JsonResponse({
             'status': 'ok', 
