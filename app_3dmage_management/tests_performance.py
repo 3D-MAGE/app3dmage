@@ -656,6 +656,31 @@ class PerformanceAndOptimizationTests(TestCase):
         py_total = sum((i.get_net_revenue() for i in annotated), Decimal('0.00'))
         self.assertEqual(sql_total, py_total)
 
+        def max_parens_depth(sql):
+            depth = peak = 0
+            for ch in sql:
+                if ch == '(':
+                    depth += 1
+                    if depth > peak:
+                        peak = depth
+                elif ch == ')':
+                    depth -= 1
+            return peak
+
+        self.client.force_login(self.user)
+        for url in (
+            '/sales/',
+            '/sales/?year=all',
+            '/sales/?sort=annotated_net_profit&order=desc',
+            '/accounting/',
+        ):
+            with CaptureQueriesContext(connection) as ctx:
+                response = self.client.get(url)
+            self.assertEqual(response.status_code, 200, msg=url)
+            for query in ctx:
+                self.assertLessEqual(max_parens_depth(query['sql']), 23, msg=f'{url}: {query["sql"][:160]}')
+                self.assertLessEqual(len(query['sql']), 7500, msg=f'{url}: len={len(query["sql"])}')
+
     def test_template_order_creation_caches_spools_and_distributes_sequentially(self):
         # Empty self.spool_pla down to 120g available so first 80g fits on A, next 80g picks B
         seed_wo = WorkOrder.objects.create(name='Seed WO', status=WorkOrder.Status.DONE)

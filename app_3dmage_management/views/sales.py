@@ -84,10 +84,10 @@ def sales_dashboard(request):
     # Totali calcolati su tutto il queryset filtrato (prima della paginazione)
     sales_totals = sold_items_query.aggregate(
         total_sales=Coalesce(Sum('annotated_net_revenue'), Decimal('0.00')),
-        total_profit=Coalesce(Sum('annotated_net_profit'), Decimal('0.00'))
+        total_production_cost=Coalesce(Sum('annotated_production_cost'), Decimal('0.00')),
     )
     total_sales = sales_totals['total_sales']
-    total_profit = sales_totals['total_profit']
+    total_profit = total_sales - sales_totals['total_production_cost']
 
     sold_items_ordered = sold_items_query.order_by(f'{order_prefix}{sort_by}', '-id')
     paginator = Paginator(sold_items_ordered, 50)

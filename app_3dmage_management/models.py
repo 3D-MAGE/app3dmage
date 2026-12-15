@@ -901,111 +901,66 @@ class PaymentMethod(models.Model):
 class StockItemQuerySet(models.QuerySet):
     def with_net_values(self):
         """
-        Annotates net revenue and net profit at the DB level.
-        Logic matches StockItem.get_net_revenue() (fee rounded half-up to 2 decimals via integer bps):
+        Annotates net revenue and net profit at the DB level using a shallow Case expression
+        (avoiding deep nested subexpressions that can overflow SQLite's parser stack).
+        Logic matches StockItem.get_net_revenue() (fee rounded half-up to 2 decimals):
         - Satispay Business:
-            - Storico (sold_at < 2026-09-04): 1% fee (100 bps)
+            - Storico (sold_at < 2026-09-04): 1% fee
             - Da 2026-09-04 (o privo di sold_at):
-                - Pagamenti < 10€: 0% fee (0 bps)
-                - Pagamenti >= 10€: 0.95% fee (95 bps)
-        - SumUp / Sum Up: 1.95% fee (195 bps)
-        - Others: 0 fee (0 bps)
+                - Pagamenti < 10€: 0% fee
+                - Pagamenti >= 10€: 0.95% fee
+        - SumUp / Sum Up: 1.95% fee
+        - Others: 0 fee
         """
-        from django.db.models import BigIntegerField, DecimalField, ExpressionWrapper, IntegerField, Q
-        from django.db.models.functions import Cast, Floor, Round
+        from django.db.models import DecimalField, ExpressionWrapper, Q
+        from django.db.models.functions import Coalesce, Round
 
         effective_date = datetime.date(2026, 9, 4)
+        dec2 = DecimalField(max_digits=12, decimal_places=2)
+        rate_field = DecimalField(max_digits=5, decimal_places=4)
+        eps = Value(Decimal('0.0000001'), output_field=DecimalField(max_digits=8, decimal_places=7))
+
+        gross_expr = ExpressionWrapper(
+            Coalesce(F('sale_price'), Value(Decimal('0.00'))) * F('quantity'),
+            output_field=dec2,
+        )
+        production_cost_expr = F('material_cost') + F('labor_cost')
+
+        satispay_q = Q(payment_method__name__icontains='satispay business')
+        satispay_new_q = satispay_q & (Q(sold_at__gte=effective_date) | Q(sold_at__isnull=True))
+        sumup_q = Q(payment_method__name__icontains='sumup') | Q(payment_method__name__icontains='sum up')
+
+        fee_rate_expr = Case(
+            When(payment_method__isnull=True, then=Value(Decimal('0.0000'))),
+            When(satispay_q & Q(sold_at__lt=effective_date), then=Value(Decimal('0.0100'))),
+            When(satispay_new_q & Q(annotated_total_gross__lt=Decimal('10.00')), then=Value(Decimal('0.0000'))),
+            When(satispay_new_q, then=Value(Decimal('0.0095'))),
+            When(sumup_q, then=Value(Decimal('0.0195'))),
+            default=Value(Decimal('0.0000')),
+            output_field=rate_field,
+        )
+
+        fee_expr = Round(
+            gross_expr * fee_rate_expr + eps,
+            2,
+            output_field=dec2,
+        )
+        net_revenue_expr = Round(
+            gross_expr - fee_expr,
+            2,
+            output_field=dec2,
+        )
+        net_profit_expr = Round(
+            net_revenue_expr - production_cost_expr,
+            2,
+            output_field=dec2,
+        )
+
         return self.annotate(
-            # Coalesce to avoid null results in math
-            safe_sale_price=Case(
-                When(sale_price__isnull=True, then=Value(Decimal('0.00'))),
-                default=F('sale_price'),
-                output_field=DecimalField(max_digits=10, decimal_places=2),
-            ),
-            annotated_production_cost=ExpressionWrapper(
-                F('material_cost') + F('labor_cost'),
-                output_field=DecimalField(max_digits=10, decimal_places=2),
-            ),
-        ).annotate(
-            annotated_total_gross=ExpressionWrapper(
-                F('safe_sale_price') * F('quantity'),
-                output_field=DecimalField(max_digits=12, decimal_places=2),
-            ),
-        ).annotate(
-            annotated_gross_cents=Cast(
-                Round(
-                    ExpressionWrapper(
-                        F('annotated_total_gross') * Value(100),
-                        output_field=DecimalField(max_digits=14, decimal_places=2),
-                    ),
-                    0,
-                    output_field=DecimalField(max_digits=14, decimal_places=0),
-                ),
-                output_field=BigIntegerField(),
-            ),
-            fee_bps=Case(
-                When(payment_method__isnull=True, then=Value(0)),
-                When(
-                    Q(payment_method__name__icontains='satispay business') & Q(sold_at__lt=effective_date),
-                    then=Value(100),
-                ),
-                When(
-                    Q(payment_method__name__icontains='satispay business')
-                    & (Q(sold_at__gte=effective_date) | Q(sold_at__isnull=True))
-                    & Q(annotated_total_gross__lt=Decimal('10.00')),
-                    then=Value(0),
-                ),
-                When(
-                    Q(payment_method__name__icontains='satispay business')
-                    & (Q(sold_at__gte=effective_date) | Q(sold_at__isnull=True))
-                    & Q(annotated_total_gross__gte=Decimal('10.00')),
-                    then=Value(95),
-                ),
-                When(payment_method__name__icontains='sumup', then=Value(195)),
-                When(payment_method__name__icontains='sum up', then=Value(195)),
-                default=Value(0),
-                output_field=IntegerField(),
-            ),
-        ).annotate(
-            annotated_fee_cents=Case(
-                When(fee_bps=0, then=Value(0)),
-                default=Cast(
-                    Floor(
-                        ExpressionWrapper(
-                            (F('annotated_gross_cents') * F('fee_bps') + Value(5000)) / Value(10000),
-                            output_field=DecimalField(max_digits=14, decimal_places=4),
-                        )
-                    ),
-                    output_field=BigIntegerField(),
-                ),
-                output_field=BigIntegerField(),
-            ),
-        ).annotate(
-            annotated_fee=Round(
-                ExpressionWrapper(
-                    F('annotated_fee_cents') * Value(Decimal('0.01')),
-                    output_field=DecimalField(max_digits=12, decimal_places=4),
-                ),
-                2,
-                output_field=DecimalField(max_digits=10, decimal_places=2),
-            ),
-        ).annotate(
-            annotated_net_revenue=Round(
-                ExpressionWrapper(
-                    F('annotated_total_gross') - F('annotated_fee'),
-                    output_field=DecimalField(max_digits=10, decimal_places=2),
-                ),
-                2,
-                output_field=DecimalField(max_digits=10, decimal_places=2),
-            ),
-            annotated_net_profit=Round(
-                ExpressionWrapper(
-                    F('annotated_total_gross') - F('annotated_fee') - F('annotated_production_cost'),
-                    output_field=DecimalField(max_digits=10, decimal_places=2),
-                ),
-                2,
-                output_field=DecimalField(max_digits=10, decimal_places=2),
-            ),
+            annotated_production_cost=production_cost_expr,
+            annotated_total_gross=gross_expr,
+            annotated_net_revenue=net_revenue_expr,
+            annotated_net_profit=net_profit_expr,
         )
 
 # Modello per gli Oggetti a Magazzino
