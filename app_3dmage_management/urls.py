@@ -98,6 +98,7 @@ urlpatterns = [
     path('ajax/stock_item/<int:item_id>/details/', views.get_stock_item_details, name='get_stock_item_details'),
     path('ajax/stock_item/<int:item_id>/update/', views.update_stock_item, name='update_stock_item'),
     path('ajax/stock_item/<int:item_id>/delete/', views.delete_stock_item, name='delete_stock_item'),
+    path('ajax/stock_item/<int:item_id>/toggle-online/', views.toggle_stock_item_online, name='toggle_stock_item_online'),
 
     # Magazzino Materie Prime
     path('inventory/raw-materials/', views.raw_materials_dashboard, name='raw_materials_dashboard'),

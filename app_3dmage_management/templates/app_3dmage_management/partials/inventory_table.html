@@ -1,5 +1,5 @@
 <div id="inventory-table-container"
-     hx-get="{% url 'inventory_dashboard' %}?v={{ server_version }}&q={{ search_query|urlencode }}&status={{ status_filter|urlencode }}&sort={{ sort_by|urlencode }}&order={{ order|urlencode }}&page={{ stock_items.number|default:1 }}"
+     hx-get="{% url 'inventory_dashboard' %}?v={{ server_version }}&q={{ search_query|urlencode }}&status={{ status_filter|urlencode }}&online={{ online_filter|urlencode }}&sort={{ sort_by|urlencode }}&order={{ order|urlencode }}&page={{ stock_items.number|default:1 }}"
      hx-trigger="every 30s [document.visibilityState === 'visible'], refreshInventory from:body"
      hx-swap="outerHTML">
 <div class="table-responsive">
@@ -24,6 +24,9 @@
                 <th class="text-center"><a
                         href="?sort=status&order={% if sort_by == 'status' and order == 'asc' %}desc{% else %}asc{% endif %}{% if sort_querystring %}&{{ sort_querystring }}{% endif %}">Stato</a>
                 </th>
+                <th class="text-center"><a
+                        href="?sort=is_listed_online&order={% if sort_by == 'is_listed_online' and order == 'asc' %}desc{% else %}asc{% endif %}{% if sort_querystring %}&{{ sort_querystring }}{% endif %}">Online</a>
+                </th>
             </tr>
         </thead>
         <tbody id="inventory-table-body">
@@ -45,10 +48,19 @@
                 <td class="text-center">
                      <span class="badge rounded-pill bg-stock-status-{{ item.status|lower }}">{{ item.get_status_display }}</span>
                 </td>
+                <td class="text-center">
+                    <button type="button"
+                            class="btn btn-sm rounded-pill py-0 px-2 stock-online-toggle-btn {% if item.is_listed_online %}btn-info text-dark fw-semibold{% else %}btn-outline-secondary text-white-50{% endif %}"
+                            data-item-id="{{ item.id }}"
+                            aria-pressed="{{ item.is_listed_online|yesno:'true,false' }}"
+                            title="{% if item.is_listed_online %}In vendita online (clicca per rimuovere){% else %}Non online (clicca per segnare come online){% endif %}">
+                        <i class="bi bi-globe2 me-1"></i>{% if item.is_listed_online %}Online{% else %}No{% endif %}
+                    </button>
+                </td>
             </tr>
             {% empty %}
             <tr>
-                <td colspan="6" class="text-center py-5">
+                <td colspan="7" class="text-center py-5">
                     <p class="lead">Nessun oggetto trovato per i filtri selezionati.</p>
                 </td>
             </tr>

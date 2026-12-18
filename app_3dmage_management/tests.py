@@ -168,7 +168,25 @@ class NoteAndNotificationTests(TestCase):
         self.assertIsNone(note.completed_at)
 
     def test_api_quick_notes(self):
-        Note.objects.create(title='Nota attiva 1', is_completed=False)
+        filament = Filament.objects.create(
+            material='PLA',
+            color_code='01',
+            brand='Sunlu',
+            color_name='Rosso',
+            color_hex='#FF0000',
+        )
+        printer = Printer.objects.create(name='Bambu A1 Mini')
+        wo = WorkOrder.objects.create(name='Ordine Test Note', custom_id='WO-42')
+
+        detailed_note = Note.objects.create(
+            title='Nota attiva 1',
+            description='Controllare ugello e ordinare 2 bobine',
+            priority=Note.Priority.HIGH,
+            filament=filament,
+            printer=printer,
+            work_order=wo,
+            is_completed=False,
+        )
         Note.objects.create(title='Nota attiva 2', is_completed=False)
         Note.objects.create(title='Nota completata', is_completed=True)
 
@@ -177,6 +195,20 @@ class NoteAndNotificationTests(TestCase):
         data = response.json()
         self.assertEqual(data['count'], 2)
         self.assertEqual(len(data['notes']), 2)
+
+        by_id = {n['id']: n for n in data['notes']}
+        payload = by_id[detailed_note.id]
+        self.assertEqual(payload['description'], 'Controllare ugello e ordinare 2 bobine')
+        self.assertEqual(payload['priority'], Note.Priority.HIGH)
+        self.assertEqual(payload['priority_label'], 'Alta')
+        link_types = {link['type']: link for link in payload['links']}
+        self.assertEqual(link_types['filament']['label'], str(filament))
+        self.assertEqual(link_types['filament']['color_hex'], '#FF0000')
+        self.assertEqual(link_types['printer']['label'], 'Bambu A1 Mini')
+        self.assertEqual(link_types['work_order']['url'], reverse('project_detail', args=[wo.id]))
+
+        dashboard_response = self.client.get(reverse('notes_dashboard'))
+        self.assertEqual(dashboard_response.status_code, 200)
 
     def test_smart_notifications_generation(self):
         # 1. Nota scaduta

@@ -119,18 +119,20 @@ class StockItemForm(forms.ModelForm):
 
     class Meta:
         model = StockItem
-        fields = ['name', 'quantity', 'suggested_price', 'status', 'work_order_notes', 'sold_at', 'sale_price', 'payment_method', 'sold_to', 'notes']
+        fields = ['name', 'quantity', 'suggested_price', 'status', 'is_listed_online', 'work_order_notes', 'sold_at', 'sale_price', 'payment_method', 'sold_to', 'notes']
         widgets = {
             'name': forms.TextInput(attrs={'class': 'form-control'}),
             'quantity': forms.NumberInput(attrs={'class': 'form-control', 'min': 1}),
             'suggested_price': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01'}),
             'status': forms.Select(attrs={'class': 'form-select'}),
+            'is_listed_online': forms.CheckboxInput(attrs={'class': 'form-check-input', 'role': 'switch'}),
             'sale_price': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01'}),
             'sold_to': forms.TextInput(attrs={'class': 'form-control'}),
             'notes': forms.Textarea(attrs={'class': 'form-control', 'rows': 2}),
         }
         labels = {
-            'suggested_price': 'Prezzo Vendita Previsto'
+            'suggested_price': 'Prezzo Vendita Previsto',
+            'is_listed_online': 'In vendita online',
         }
 
     def __init__(self, *args, **kwargs):
@@ -150,14 +152,15 @@ class StockItemForm(forms.ModelForm):
 class ManualStockItemForm(forms.ModelForm):
     class Meta:
         model = StockItem
-        fields = ['name', 'quantity', 'suggested_price', 'material_cost']
+        fields = ['name', 'quantity', 'suggested_price', 'material_cost', 'is_listed_online']
         widgets = {
             'name': forms.TextInput(attrs={'class': 'form-control'}),
             'quantity': forms.NumberInput(attrs={'class': 'form-control', 'min': 1}),
             'suggested_price': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01'}),
             'material_cost': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01'}),
+            'is_listed_online': forms.CheckboxInput(attrs={'class': 'form-check-input ms-2'}),
         }
-        labels = { 'name': "Nome Oggetto", 'quantity': "Quantità", 'suggested_price': 'Prezzo Vendita Previsto', 'material_cost': 'Costo Materiali Totale' }
+        labels = { 'name': "Nome Oggetto", 'quantity': "Quantità", 'suggested_price': 'Prezzo Vendita Previsto', 'material_cost': 'Costo Materiali Totale', 'is_listed_online': 'In vendita online' }
 
 class SaleEditForm(forms.ModelForm):
     payment_method = forms.ModelChoiceField(

@@ -980,6 +980,7 @@ class StockItem(models.Model):
     name = models.CharField(max_length=200, verbose_name="Nome Oggetto")
     quantity = models.PositiveIntegerField(default=1, verbose_name="Quantità")
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.POST_PROD, verbose_name="Stato", db_index=True)
+    is_listed_online = models.BooleanField(default=False, verbose_name="In vendita online", db_index=True)
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="Aggiunto il", db_index=True)
     material_cost = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, verbose_name="Costo Materiali")
     labor_cost = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, verbose_name="Costo Manodopera")

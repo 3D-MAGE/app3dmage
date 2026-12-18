@@ -354,6 +354,56 @@ function initInventoryBoard() {
             loadItemData(itemId);
         });
     });
+
+    document.querySelectorAll('.stock-online-toggle-btn').forEach(btn => {
+        btn.addEventListener('click', async function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (btn.disabled) return;
+            btn.disabled = true;
+
+            const itemId = btn.dataset.itemId;
+            const csrfInput = document.querySelector('[name=csrfmiddlewaretoken]');
+            const csrfToken = csrfInput ? csrfInput.value : (typeof getCookie === 'function' ? getCookie('csrftoken') : '');
+
+            try {
+                const res = await fetch(`/ajax/stock_item/${itemId}/toggle-online/`, {
+                    method: 'POST',
+                    headers: { 'X-CSRFToken': csrfToken }
+                });
+                const data = await res.json();
+                if (!res.ok || data.status !== 'ok') {
+                    const msg = data.message || 'Errore durante l\'aggiornamento dello stato online.';
+                    if (typeof showToast === 'function') showToast(msg, 'danger');
+                    else alert(msg);
+                    return;
+                }
+
+                const isOnline = Boolean(data.is_listed_online);
+                btn.classList.toggle('btn-info', isOnline);
+                btn.classList.toggle('text-dark', isOnline);
+                btn.classList.toggle('fw-semibold', isOnline);
+                btn.classList.toggle('btn-outline-secondary', !isOnline);
+                btn.classList.toggle('text-white-50', !isOnline);
+                btn.setAttribute('aria-pressed', isOnline ? 'true' : 'false');
+                btn.title = isOnline
+                    ? 'In vendita online (clicca per rimuovere)'
+                    : 'Non online (clicca per segnare come online)';
+                btn.innerHTML = `<i class="bi bi-globe2 me-1"></i>${isOnline ? 'Online' : 'No'}`;
+
+                if (typeof htmx !== 'undefined') {
+                    htmx.trigger('body', 'refreshInventory');
+                }
+            } catch (err) {
+                console.error('Errore toggle online:', err);
+                const msg = 'Errore di comunicazione con il server.';
+                if (typeof showToast === 'function') showToast(msg, 'danger');
+                else alert(msg);
+            } finally {
+                btn.disabled = false;
+            }
+        });
+    });
 }
 
 function loadItemData(itemId) {
@@ -374,6 +424,8 @@ function loadItemData(itemId) {
             form.querySelector('[name="quantity"]').value = data.quantity;
             form.querySelector('[name="suggested_price"]').value = data.suggested_price;
             form.querySelector('[name="status"]').value = data.status;
+            const onlineCheckbox = form.querySelector('[name="is_listed_online"]');
+            if (onlineCheckbox) onlineCheckbox.checked = Boolean(data.is_listed_online);
             
             document.getElementById('itemMaterialCost').textContent = `${parseFloat(data.production_cost_per_unit).toFixed(2)}€`;
             document.getElementById('itemLaborCost').textContent = `${parseFloat(data.labor_cost_unit_per_unit || data.labor_cost_per_unit).toFixed(2)}€`;

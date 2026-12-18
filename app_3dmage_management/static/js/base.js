@@ -252,23 +252,74 @@ async function loadQuickNotes() {
         }
 
         if (data.notes && data.notes.length > 0) {
+            const priorityClassMap = {
+                LOW: 'bg-priority-low',
+                MEDIUM: 'bg-priority-medium',
+                HIGH: 'bg-priority-high',
+                URGENT: 'bg-priority-urgent',
+            };
+
             list.innerHTML = data.notes.map(n => {
                 let badgeClass = 'bg-secondary';
                 if (n.category_code === 'PURCHASE') badgeClass = 'bg-warning text-dark';
                 else if (n.category_code === 'MAINTENANCE') badgeClass = 'bg-info text-dark';
                 else if (n.category_code === 'PRODUCTION') badgeClass = 'bg-success';
 
+                const priorityClass = priorityClassMap[n.priority] || 'bg-secondary';
+                const safePriority = n.priority_label ? escapeNotificationHtml(n.priority_label) : '';
+                const priorityHtml = safePriority
+                    ? `<span class="badge ${priorityClass}" style="font-size: 0.65rem;">${safePriority}</span>`
+                    : '';
+
                 let dueHtml = '';
                 if (n.is_overdue) {
-                    dueHtml = `<span class="badge bg-danger text-white ms-1" style="font-size:0.65rem;">Scaduta</span>`;
+                    dueHtml = `<span class="badge bg-danger text-white" style="font-size:0.65rem;">Scaduta</span>`;
                 } else if (n.is_due_today) {
-                    dueHtml = `<span class="badge bg-warning text-dark ms-1" style="font-size:0.65rem;">Oggi</span>`;
+                    dueHtml = `<span class="badge bg-warning text-dark" style="font-size:0.65rem;">Oggi</span>`;
                 } else if (n.due_date) {
-                    dueHtml = `<small class="text-muted ms-1" style="font-size:0.7rem;">${escapeNotificationHtml(n.due_date)}</small>`;
+                    dueHtml = `<small class="text-muted" style="font-size:0.7rem;">${escapeNotificationHtml(n.due_date)}</small>`;
                 }
 
                 const safeTitle = escapeNotificationHtml(n.title);
                 const safeCategory = escapeNotificationHtml(n.category);
+
+                const rawDesc = typeof n.description === 'string' ? n.description.trim() : '';
+                let descHtml = '';
+                if (rawDesc) {
+                    const isLongDesc = rawDesc.length > 120 || rawDesc.includes('\n');
+                    const safeDesc = escapeNotificationHtml(rawDesc);
+                    descHtml = `
+                        <div class="quick-note-desc small text-white-50 mt-1${isLongDesc ? ' quick-note-desc-clamped' : ''}">${safeDesc}</div>
+                        ${isLongDesc ? '<button type="button" class="btn btn-link btn-sm p-0 text-warning text-decoration-none quick-note-toggle-btn" aria-expanded="false" onclick="toggleQuickNoteDescription(this)">Mostra tutto</button>' : ''}
+                    `;
+                }
+
+                let linksHtml = '';
+                if (Array.isArray(n.links) && n.links.length > 0) {
+                    const linkChips = n.links.map(link => {
+                        const safeLabel = escapeNotificationHtml(link.label || '');
+                        if (!safeLabel) return '';
+                        if (link.type === 'filament') {
+                            const hasValidHex = typeof link.color_hex === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(link.color_hex);
+                            const dotStyle = hasValidHex ? ` style="background-color: ${link.color_hex};"` : '';
+                            return `<span class="badge bg-dark-card-lighter text-light border border-secondary quick-note-link-chip"><span class="quick-note-color-dot me-1"${dotStyle}></span>${safeLabel}</span>`;
+                        }
+                        if (link.type === 'raw_material') {
+                            return `<span class="badge bg-dark-card-lighter text-light border border-secondary quick-note-link-chip"><i class="bi bi-box-seam me-1"></i>${safeLabel}</span>`;
+                        }
+                        if (link.type === 'printer') {
+                            return `<span class="badge bg-dark-card-lighter text-light border border-secondary quick-note-link-chip"><i class="bi bi-printer me-1"></i>${safeLabel}</span>`;
+                        }
+                        if (link.type === 'work_order' && link.url) {
+                            const safeUrl = escapeNotificationHtml(link.url);
+                            return `<a href="${safeUrl}" class="badge bg-primary text-decoration-none quick-note-link-chip"><i class="bi bi-receipt me-1"></i>${safeLabel}</a>`;
+                        }
+                        return '';
+                    }).filter(Boolean).join('');
+                    if (linkChips) {
+                        linksHtml = `<div class="d-flex align-items-center gap-1 mt-1 flex-wrap">${linkChips}</div>`;
+                    }
+                }
 
                 return `
                     <div class="card bg-dark border-secondary border-opacity-50 mb-2 p-2" id="quick-note-${n.id}">
@@ -277,11 +328,14 @@ async function loadQuickNotes() {
                                    style="cursor: pointer; width: 1.15rem; height: 1.15rem;"
                                    onchange="toggleQuickNote(${n.id}, this)">
                             <div class="flex-grow-1 overflow-hidden">
-                                <div class="small fw-semibold text-white text-truncate">${safeTitle}</div>
+                                <div class="small fw-semibold text-white text-break">${safeTitle}</div>
+                                ${descHtml}
                                 <div class="d-flex align-items-center gap-1 mt-1 flex-wrap">
                                     <span class="badge ${badgeClass}" style="font-size: 0.65rem;">${safeCategory}</span>
+                                    ${priorityHtml}
                                     ${dueHtml}
                                 </div>
+                                ${linksHtml}
                             </div>
                         </div>
                     </div>
@@ -298,6 +352,15 @@ async function loadQuickNotes() {
     } catch (e) {
         console.error('Errore durante caricamento note rapide:', e);
     }
+}
+
+function toggleQuickNoteDescription(btn) {
+    const descEl = btn ? btn.previousElementSibling : null;
+    if (!descEl) return;
+    const isClamped = descEl.classList.toggle('quick-note-desc-clamped');
+    const expanded = !isClamped;
+    btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    btn.textContent = expanded ? 'Mostra meno' : 'Mostra tutto';
 }
 
 async function toggleQuickNote(noteId, checkboxEl) {

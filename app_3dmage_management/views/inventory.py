@@ -26,10 +26,11 @@ def inventory_dashboard(request):
 
     search_query = request.GET.get('q', '')
     status_filter = request.GET.get('status', '')
+    online_filter = request.GET.get('online', '').strip()
     sort_by = request.GET.get('sort', 'created_at')
     order = request.GET.get('order', 'desc')
 
-    filters_applied = bool(search_query or status_filter)
+    filters_applied = bool(search_query or status_filter or online_filter)
     order_prefix = '-' if order == 'desc' else ''
 
     stock_items_query = StockItem.objects.exclude(status='SOLD').select_related(
@@ -50,9 +51,13 @@ def inventory_dashboard(request):
         )
     if status_filter:
         stock_items_query = stock_items_query.filter(status=status_filter)
+    if online_filter == '1':
+        stock_items_query = stock_items_query.filter(is_listed_online=True)
+    elif online_filter == '0':
+        stock_items_query = stock_items_query.filter(is_listed_online=False)
 
     valid_sort_fields = [
-        'custom_id', 'quantity', 'name', 'status', 'suggested_price',
+        'custom_id', 'quantity', 'name', 'status', 'is_listed_online', 'suggested_price',
         'annotated_total_cost', 'total_cost', 'created_at'
     ]
     if sort_by not in valid_sort_fields:
@@ -70,6 +75,7 @@ def inventory_dashboard(request):
         'stock_items': stock_items,
         'search_query': search_query,
         'status_filter': status_filter,
+        'online_filter': online_filter,
         'sort_by': sort_by,
         'order': order,
         'filters_applied': filters_applied,
@@ -132,6 +138,7 @@ def get_stock_item_details(request, item_id):
 def update_stock_item(request, item_id):
     item_to_process = get_object_or_404(StockItem, id=item_id)
     original_status = item_to_process.status
+    original_is_listed_online = item_to_process.is_listed_online
 
     form = StockItemForm(request.POST, instance=item_to_process)
 
@@ -166,6 +173,7 @@ def update_stock_item(request, item_id):
 
     if quantity_to_sell == item_to_process.quantity:
         item_to_process.status = 'SOLD'
+        item_to_process.is_listed_online = False
         item_to_process.sold_at = form.cleaned_data.get('sold_at') or timezone.now().date()
         item_to_process.sale_price = form.cleaned_data.get('sale_price')
         item_to_process.payment_method = form.cleaned_data.get('payment_method')
@@ -187,6 +195,7 @@ def update_stock_item(request, item_id):
             name=item_to_process.name, # This is already updated above
             quantity=quantity_to_sell,
             status='SOLD',
+            is_listed_online=False,
             material_cost=production_cost_per_unit * quantity_to_sell,
             labor_cost=labor_cost_per_unit * quantity_to_sell,
             suggested_price=item_to_process.suggested_price,
@@ -200,6 +209,7 @@ def update_stock_item(request, item_id):
         item_to_process.material_cost -= (production_cost_per_unit * quantity_to_sell)
         item_to_process.labor_cost -= (labor_cost_per_unit * quantity_to_sell)
         item_to_process.status = original_status
+        item_to_process.is_listed_online = original_is_listed_online
         # Note: item_to_process name was updated in memory, so if we save it here, the original remaining item ALSO gets the new name?
         # Usually when splitting, one might want to keep original name for remaining stack?
         # But if user edited the name in the "Sell" modal, they probably intended to name the SOLD item.
@@ -248,6 +258,21 @@ def update_stock_item(request, item_id):
 
 @require_POST
 @login_required
+def toggle_stock_item_online(request, item_id):
+    item = get_object_or_404(StockItem, id=item_id)
+    if item.status == StockItem.Status.SOLD:
+        return JsonResponse({'status': 'error', 'message': 'Non puoi modificare un oggetto già venduto.'}, status=400)
+    if item.is_locked(request.user):
+        return JsonResponse(
+            {'status': 'error', 'message': f'Oggetto attualmente in modifica da {item.locked_by.username}.'},
+            status=409,
+        )
+    item.is_listed_online = not item.is_listed_online
+    item.save()
+    return JsonResponse({'status': 'ok', 'is_listed_online': item.is_listed_online})
+
+@require_POST
+@login_required
 def delete_stock_item(request, item_id):
     item = get_object_or_404(StockItem, id=item_id)
     if item.status == 'SOLD':
@@ -264,7 +289,7 @@ def export_stock_sales_csv(request):
     writer = csv.writer(response, delimiter=';')
 
     writer.writerow([
-        'ID Oggetto', 'ID Progetto Origine', 'Categoria Progetto', 'Nome Oggetto', 'Stato', 'Quantita',
+        'ID Oggetto', 'ID Progetto Origine', 'Categoria Progetto', 'Nome Oggetto', 'Stato', 'Online', 'Quantita',
         'Costo Materiali (€)', 'Costo Manodopera (€)', 'Costo Totale Produzione (€)',
         'Prezzo Vendita Suggerito (Unità) (€)', 'Data Creazione', 'Data Vendita',
         'Prezzo Vendita Effettivo (Unità) (€)', 'Ricavo Lordo (€)', 'Ricavo Netto (€)', 'Profitto Netto (€)',
@@ -285,6 +310,7 @@ def export_stock_sales_csv(request):
             item.work_order.category.name if item.work_order and item.work_order.category else 'N/A',
             item.name,
             item.get_status_display(),
+            'Sì' if item.is_listed_online else 'No',
             item.quantity,
             f'{item.material_cost:.2f}'.replace('.', ','),
             f'{item.labor_cost:.2f}'.replace('.', ','),

@@ -812,3 +812,134 @@ class PerformanceAndOptimizationTests(TestCase):
         lines = body.strip().splitlines()
         self.assertIn('Ricavo Lordo (€);Ricavo Netto (€);Profitto Netto (€)', lines[0])
         self.assertIn('10,00;9,80;7,80', lines[1])
+
+    def test_stock_item_online_flag_filter_toggle_and_sale_split(self):
+        from django.contrib.auth.models import User
+
+        online_item = StockItem.objects.create(
+            name='Vaso Geometrico',
+            custom_id='26101',
+            quantity=3,
+            material_cost=Decimal('3.00'),
+            labor_cost=Decimal('1.50'),
+            suggested_price=Decimal('12.00'),
+            status=StockItem.Status.IN_STOCK,
+            is_listed_online=True,
+        )
+        offline_item = StockItem.objects.create(
+            name='Supporto Cuffie',
+            custom_id='26102',
+            quantity=1,
+            material_cost=Decimal('2.00'),
+            labor_cost=Decimal('1.00'),
+            suggested_price=Decimal('10.00'),
+            status=StockItem.Status.IN_STOCK,
+            is_listed_online=False,
+        )
+        sold_item = StockItem.objects.create(
+            name='Articolo Venduto',
+            custom_id='26103',
+            quantity=1,
+            material_cost=Decimal('1.00'),
+            labor_cost=Decimal('0.50'),
+            suggested_price=Decimal('8.00'),
+            sale_price=Decimal('8.00'),
+            status=StockItem.Status.SOLD,
+            is_listed_online=False,
+        )
+
+        # Filtri online=1, online=0, ordinamento e preservazione query HTMX
+        res_online = self.client.get(reverse('inventory_dashboard') + '?online=1')
+        self.assertEqual(res_online.status_code, 200)
+        self.assertContains(res_online, 'Vaso Geometrico')
+        self.assertNotContains(res_online, 'Supporto Cuffie')
+        self.assertContains(res_online, 'online=1')
+
+        res_offline = self.client.get(reverse('inventory_dashboard') + '?online=0')
+        self.assertEqual(res_offline.status_code, 200)
+        self.assertNotContains(res_offline, 'Vaso Geometrico')
+        self.assertContains(res_offline, 'Supporto Cuffie')
+
+        res_sorted = self.client.get(reverse('inventory_dashboard') + '?sort=is_listed_online&order=desc')
+        self.assertEqual(res_sorted.status_code, 200)
+        page_items = list(res_sorted.context['stock_items'])
+        self.assertEqual(page_items[0].id, online_item.id)
+
+        # Toggle rapido: False -> True -> False
+        toggle_url = reverse('toggle_stock_item_online', args=[offline_item.id])
+        r1 = self.client.post(toggle_url)
+        self.assertEqual(r1.status_code, 200)
+        self.assertTrue(r1.json()['is_listed_online'])
+        offline_item.refresh_from_db()
+        self.assertTrue(offline_item.is_listed_online)
+
+        r2 = self.client.post(toggle_url)
+        self.assertEqual(r2.status_code, 200)
+        self.assertFalse(r2.json()['is_listed_online'])
+        offline_item.refresh_from_db()
+        self.assertFalse(offline_item.is_listed_online)
+
+        # Oggetto venduto bloccato (400)
+        r_sold = self.client.post(reverse('toggle_stock_item_online', args=[sold_item.id]))
+        self.assertEqual(r_sold.status_code, 400)
+
+        # Oggetto in lock da altro utente bloccato (409)
+        other_user = User.objects.create_user(username='other_inv_user', password='pw')
+        offline_item.locked_by = other_user
+        offline_item.locked_at = timezone.now()
+        offline_item.save()
+        r_locked = self.client.post(toggle_url)
+        self.assertEqual(r_locked.status_code, 409)
+        offline_item.locked_by = None
+        offline_item.locked_at = None
+        offline_item.save()
+
+        # Modifica tramite update_stock_item (set True)
+        r_edit = self.client.post(reverse('update_stock_item', args=[offline_item.id]), {
+            'name': offline_item.name,
+            'quantity': offline_item.quantity,
+            'suggested_price': '10.00',
+            'status': StockItem.Status.IN_STOCK,
+            'is_listed_online': 'on',
+        })
+        self.assertEqual(r_edit.status_code, 200)
+        offline_item.refresh_from_db()
+        self.assertTrue(offline_item.is_listed_online)
+
+        # Vendita parziale di online_item (3 -> 2 rimasti online, 1 venduto con is_listed_online=False)
+        r_partial = self.client.post(reverse('update_stock_item', args=[online_item.id]), {
+            'name': online_item.name,
+            'quantity': online_item.quantity,
+            'suggested_price': '12.00',
+            'status': StockItem.Status.SOLD,
+            'quantity_to_sell': 1,
+            'sale_price': '12.00',
+        })
+        self.assertEqual(r_partial.status_code, 200)
+        online_item.refresh_from_db()
+        self.assertEqual(online_item.quantity, 2)
+        self.assertTrue(online_item.is_listed_online)
+        sold_split = StockItem.objects.filter(name='Vaso Geometrico', status=StockItem.Status.SOLD).first()
+        self.assertIsNotNone(sold_split)
+        self.assertFalse(sold_split.is_listed_online)
+
+        # Vendita totale di offline_item -> is_listed_online azzerato
+        r_full = self.client.post(reverse('update_stock_item', args=[offline_item.id]), {
+            'name': offline_item.name,
+            'quantity': offline_item.quantity,
+            'suggested_price': '10.00',
+            'status': StockItem.Status.SOLD,
+            'quantity_to_sell': 1,
+            'sale_price': '10.00',
+        })
+        self.assertEqual(r_full.status_code, 200)
+        offline_item.refresh_from_db()
+        self.assertEqual(offline_item.status, StockItem.Status.SOLD)
+        self.assertFalse(offline_item.is_listed_online)
+
+        # CSV include colonna Online
+        csv_res = self.client.get(reverse('export_stock_sales_csv'))
+        self.assertEqual(csv_res.status_code, 200)
+        csv_lines = csv_res.content.decode('utf-8-sig').strip().splitlines()
+        self.assertIn('Stato;Online;Quantita', csv_lines[0])
+        self.assertTrue(any('Vaso Geometrico;A Magazzino;Sì;2;' in line for line in csv_lines[1:]))

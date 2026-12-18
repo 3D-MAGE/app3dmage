@@ -1,6 +1,7 @@
 import json
 from django.shortcuts import render, get_object_or_404, redirect
 from django.http import JsonResponse, HttpResponse
+from django.urls import reverse
 from django.views.decorators.http import require_POST, require_GET
 from django.contrib.auth.decorators import login_required
 from django.utils import timezone
@@ -171,18 +172,49 @@ def delete_note(request, note_id):
 @require_GET
 def api_quick_notes(request):
     """Restituisce le note attive non completate per il pannello rapido offcanvas."""
-    active_notes = Note.objects.filter(is_completed=False).order_by('-due_date', '-created_at')[:15]
+    active_notes = (
+        Note.objects.filter(is_completed=False)
+        .select_related('filament', 'raw_material', 'printer', 'work_order')
+        .order_by('-due_date', '-created_at')[:15]
+    )
     today = timezone.now().date()
     data = []
     for n in active_notes:
+        links = []
+        if n.filament_id:
+            links.append({
+                'type': 'filament',
+                'label': str(n.filament),
+                'color_hex': n.filament.color_hex or '',
+            })
+        if n.raw_material_id:
+            links.append({
+                'type': 'raw_material',
+                'label': n.raw_material.name,
+            })
+        if n.printer_id:
+            links.append({
+                'type': 'printer',
+                'label': n.printer.name,
+            })
+        if n.work_order_id:
+            links.append({
+                'type': 'work_order',
+                'label': f"Ordine #{n.work_order.custom_id or n.work_order.id} - {n.work_order.name}",
+                'url': reverse('project_detail', args=[n.work_order_id]),
+            })
+
         data.append({
             'id': n.id,
             'title': n.title,
+            'description': (n.description or '').strip(),
             'category': n.get_category_display(),
             'category_code': n.category,
             'priority': n.priority,
+            'priority_label': n.get_priority_display(),
             'due_date': n.due_date.strftime('%d/%m/%Y') if n.due_date else None,
             'is_overdue': n.due_date < today if n.due_date else False,
             'is_due_today': n.due_date == today if n.due_date else False,
+            'links': links,
         })
     return JsonResponse({'notes': data, 'count': Note.objects.filter(is_completed=False).count()})

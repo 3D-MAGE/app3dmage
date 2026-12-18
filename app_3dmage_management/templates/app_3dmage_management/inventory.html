@@ -21,11 +21,11 @@
 <div class="card bg-dark-card mb-4">
     <div class="card-body">
         <form method="get" action="{% url 'inventory_dashboard' %}" class="row g-3 align-items-end">
-            <div class="col-md-6">
+            <div class="col-md-4">
                 <label for="q" class="form-label">Cerca per Nome o ID</label>
                 <input type="text" class="form-control form-control-sm" name="q" id="q" value="{{ search_query }}">
             </div>
-            <div class="col-md-4">
+            <div class="col-md-3">
                 <label for="status" class="form-label">Filtra per Stato</label>
                 <select name="status" id="status" class="form-select form-select-sm">
                     <option value="">Tutti gli Stati</option>
@@ -34,6 +34,14 @@
                     <option value="{{ value }}" {% if value == status_filter %}selected{% endif %}>{{ display }}</option>
                     {% endif %}
                     {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-3">
+                <label for="online" class="form-label">In vendita online</label>
+                <select name="online" id="online" class="form-select form-select-sm">
+                    <option value="">Tutti</option>
+                    <option value="1" {% if online_filter == '1' %}selected{% endif %}>Solo Online</option>
+                    <option value="0" {% if online_filter == '0' %}selected{% endif %}>Non Online</option>
                 </select>
             </div>
             <div class="col-md-1 d-grid">
@@ -111,6 +119,12 @@
                     </div>
 
                     <div class="mb-3">{{ form.status.label_tag }}{{ form.status }}</div>
+                    <div class="form-check form-switch mb-3">
+                        {{ form.is_listed_online }}
+                        <label class="form-check-label" for="{{ form.is_listed_online.id_for_label }}">
+                            <i class="bi bi-globe2 me-1 text-info"></i>In vendita online
+                        </label>
+                    </div>
                     <div class="mb-3" id="work-order-notes-wrapper" style="display: none;">
                         <label for="id_work_order_notes" class="form-label">Annotazioni Ordine</label>
                         <textarea name="work_order_notes" id="id_work_order_notes" class="form-control" rows="3"></textarea>

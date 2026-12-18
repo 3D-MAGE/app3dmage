@@ -736,6 +736,38 @@ body.no-scroll {
 #quickNotesOffcanvas .btn-close {
     filter: invert(1) grayscale(100%);
 }
+#quickNotesOffcanvas .quick-note-desc {
+    white-space: pre-line;
+    word-break: break-word;
+    font-size: 0.78rem;
+    line-height: 1.35;
+}
+#quickNotesOffcanvas .quick-note-desc-clamped {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+#quickNotesOffcanvas .quick-note-toggle-btn {
+    font-size: 0.72rem;
+    line-height: 1.2;
+}
+#quickNotesOffcanvas .quick-note-link-chip {
+    font-size: 0.68rem;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+#quickNotesOffcanvas .quick-note-color-dot {
+    display: inline-block;
+    width: 0.55rem;
+    height: 0.55rem;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    vertical-align: middle;
+}
 
 /* Dropdown Notifiche Stili */
 #notificationsDropdown + .dropdown-menu {
