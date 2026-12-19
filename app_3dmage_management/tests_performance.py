@@ -813,6 +813,142 @@ class PerformanceAndOptimizationTests(TestCase):
         self.assertIn('Ricavo Lordo (€);Ricavo Netto (€);Profitto Netto (€)', lines[0])
         self.assertIn('10,00;9,80;7,80', lines[1])
 
+    def test_export_sales_csv_respects_filters_sort_and_net_values(self):
+        from django.test import Client
+
+        current_year = timezone.now().year
+        prev_year = current_year - 1
+        sumup = PaymentMethod.objects.create(name='SumUp')
+
+        StockItem.objects.create(
+            name='Portachiavi SumUp',
+            custom_id='26901',
+            quantity=1,
+            material_cost=Decimal('1.50'),
+            labor_cost=Decimal('0.50'),
+            sale_price=Decimal('10.00'),
+            payment_method=sumup,
+            sold_at=datetime.date(current_year, 11, 30),
+            sold_to='Mario Rossi',
+            notes='Nota test',
+            status=StockItem.Status.SOLD,
+        )
+        StockItem.objects.create(
+            name='Statuina Da Pagare',
+            custom_id='26902',
+            quantity=3,
+            material_cost=Decimal('2.00'),
+            labor_cost=Decimal('1.00'),
+            sale_price=Decimal('5.00'),
+            payment_method=None,
+            sold_at=datetime.date(current_year, 11, 15),
+            sold_to='Luigi Bianchi',
+            status=StockItem.Status.SOLD,
+        )
+        StockItem.objects.create(
+            name='Vendita Anno Scorso',
+            custom_id='25901',
+            quantity=2,
+            material_cost=Decimal('1.00'),
+            labor_cost=Decimal('0.00'),
+            sale_price=Decimal('8.00'),
+            payment_method=sumup,
+            sold_at=datetime.date(prev_year, 5, 10),
+            sold_to='Mario Rossi',
+            status=StockItem.Status.SOLD,
+        )
+        StockItem.objects.create(
+            name='Articolo A Magazzino',
+            custom_id='26999',
+            quantity=5,
+            material_cost=Decimal('1.00'),
+            labor_cost=Decimal('0.00'),
+            suggested_price=Decimal('9.00'),
+            status=StockItem.Status.IN_STOCK,
+        )
+
+        # Unauthenticated request redirects to login
+        anon_client = Client()
+        res_anon = anon_client.get(reverse('export_sales_csv'))
+        self.assertEqual(res_anon.status_code, 302)
+
+        # Dashboard renders export button forwarding active filters/sort but excluding page
+        dash_res = self.client.get(
+            reverse('sales_dashboard') + '?sold_to=Mario&sort=quantity&order=asc&page=2'
+        )
+        self.assertEqual(dash_res.status_code, 200)
+        dash_html = dash_res.content.decode('utf-8')
+        export_url = reverse('export_sales_csv')
+        self.assertIn(f'href="{export_url}?', dash_html)
+        self.assertIn('sold_to=Mario', dash_html)
+        self.assertIn('sort=quantity', dash_html)
+        self.assertIn('order=asc', dash_html)
+        self.assertNotIn(f'{export_url}?page=', dash_html)
+        self.assertNotIn('&amp;page=2', dash_html)
+
+        # Default export (current year): BOM, headers, filename, excludes IN_STOCK and prev_year
+        res_default = self.client.get(export_url)
+        self.assertEqual(res_default.status_code, 200)
+        self.assertTrue(res_default['Content-Type'].startswith('text/csv'))
+        self.assertIn(f'attachment; filename="export_vendite_{current_year}_', res_default['Content-Disposition'])
+        self.assertTrue(res_default.content.startswith(b'\xef\xbb\xbf'))
+        lines = res_default.content.decode('utf-8-sig').strip().splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(
+            lines[0],
+            'Data Vendita;ID Oggetto;ID Progetto Origine;Categoria Progetto;Oggetto;Quantita;'
+            'Venduto a;Metodo Pagamento;Prezzo Unitario Lordo (€);Ricavo Lordo (€);'
+            'Commissioni (€);Ricavo Netto (€);Costo Materiali (€);Costo Manodopera (€);'
+            'Costo Totale (€);Profitto Netto (€);Note',
+        )
+        self.assertIn('Portachiavi SumUp', lines[1])
+        self.assertIn('10,00;10,00;0,20;9,80;1,50;0,50;2,00;7,80;Nota test', lines[1])
+        self.assertIn('Statuina Da Pagare', lines[2])
+        self.assertIn('DA PAGARE;5,00;15,00;0,00;15,00;2,00;1,00;3,00;12,00;', lines[2])
+        self.assertNotIn('Articolo A Magazzino', res_default.content.decode('utf-8-sig'))
+        self.assertNotIn('Vendita Anno Scorso', res_default.content.decode('utf-8-sig'))
+
+        # year=all includes previous year and omits year from filename
+        res_all = self.client.get(export_url + '?year=all&sort=quantity&order=asc')
+        self.assertEqual(res_all.status_code, 200)
+        self.assertIn('attachment; filename="export_vendite_2', res_all['Content-Disposition'])
+        all_lines = res_all.content.decode('utf-8-sig').strip().splitlines()
+        self.assertEqual(len(all_lines), 4)
+        self.assertIn('Portachiavi SumUp', all_lines[1])
+        self.assertIn('Vendita Anno Scorso', all_lines[2])
+        self.assertIn('Statuina Da Pagare', all_lines[3])
+
+        # Specific year filter
+        res_prev = self.client.get(export_url + f'?year={prev_year}')
+        self.assertIn(f'attachment; filename="export_vendite_{prev_year}_', res_prev['Content-Disposition'])
+        prev_lines = res_prev.content.decode('utf-8-sig').strip().splitlines()
+        self.assertEqual(len(prev_lines), 2)
+        self.assertIn('Vendita Anno Scorso', prev_lines[1])
+
+        # payment_method=UNPAID filter
+        res_unpaid = self.client.get(export_url + '?payment_method=UNPAID')
+        unpaid_lines = res_unpaid.content.decode('utf-8-sig').strip().splitlines()
+        self.assertEqual(len(unpaid_lines), 2)
+        self.assertIn('Statuina Da Pagare', unpaid_lines[1])
+
+        # q, sold_to, and date range filters
+        res_q = self.client.get(export_url + '?q=Portachiavi')
+        q_lines = res_q.content.decode('utf-8-sig').strip().splitlines()
+        self.assertEqual(len(q_lines), 2)
+        self.assertIn('Portachiavi SumUp', q_lines[1])
+
+        res_sold_to = self.client.get(export_url + '?sold_to=Bianchi')
+        sold_to_lines = res_sold_to.content.decode('utf-8-sig').strip().splitlines()
+        self.assertEqual(len(sold_to_lines), 2)
+        self.assertIn('Statuina Da Pagare', sold_to_lines[1])
+
+        res_dates = self.client.get(
+            export_url + f'?start_date={current_year}-11-20&end_date={current_year}-12-01'
+        )
+        date_lines = res_dates.content.decode('utf-8-sig').strip().splitlines()
+        self.assertEqual(len(date_lines), 2)
+        self.assertIn('Portachiavi SumUp', date_lines[1])
+
     def test_stock_item_online_flag_filter_toggle_and_sale_split(self):
         from django.contrib.auth.models import User
 

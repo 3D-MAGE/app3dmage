@@ -119,6 +119,7 @@ urlpatterns = [
 
     # EXPORT CSV
     path('export/stock-sales-csv/', views.export_stock_sales_csv, name='export_stock_sales_csv'),
+    path('export/sales-csv/', views.export_sales_csv, name='export_sales_csv'),
 
     # Vendite
     path('sales/', views.sales_dashboard, name='sales_dashboard'),

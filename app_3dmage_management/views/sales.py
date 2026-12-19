@@ -1,6 +1,7 @@
+import csv
 from decimal import Decimal
 from django.shortcuts import render, get_object_or_404, redirect
-from django.http import JsonResponse
+from django.http import JsonResponse, HttpResponse
 from django.views.decorators.http import require_POST
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
@@ -13,8 +14,8 @@ from ..models import StockItem, PaymentMethod
 from ..forms import SaleEditForm
 from ..utils import year_date_range, get_distinct_years_for_date, build_querystring
 
-@login_required
-def sales_dashboard(request):
+
+def _get_filtered_sales(request):
     search_query = request.GET.get('q', '')
     sold_to_filter = request.GET.get('sold_to', '')
     payment_method_filter = request.GET.get('payment_method', '')
@@ -39,7 +40,11 @@ def sales_dashboard(request):
     order = request.GET.get('order', 'desc')
     order_prefix = '-' if order == 'desc' else ''
 
-    sold_items_query = StockItem.objects.filter(status='SOLD').with_net_values().select_related('work_order', 'payment_method')
+    sold_items_query = (
+        StockItem.objects.filter(status='SOLD')
+        .with_net_values()
+        .select_related('work_order__category', 'payment_method')
+    )
 
     filter_summary_parts = []
     if year_filter != 'all' and year_filter.isdigit():
@@ -57,10 +62,10 @@ def sales_dashboard(request):
         if payment_method_filter == 'UNPAID':
             sold_items_query = sold_items_query.filter(payment_method__isnull=True)
             filter_summary_parts.append('Stato: DA PAGARE')
-        else:
-            sold_items_query = sold_items_query.filter(payment_method_id=payment_method_filter)
+        elif payment_method_filter.isdigit():
+            sold_items_query = sold_items_query.filter(payment_method_id=int(payment_method_filter))
             try:
-                method_name = PaymentMethod.objects.get(id=payment_method_filter).name
+                method_name = PaymentMethod.objects.get(id=int(payment_method_filter)).name
                 filter_summary_parts.append(f'Metodo: {method_name}')
             except PaymentMethod.DoesNotExist:
                 pass
@@ -77,9 +82,43 @@ def sales_dashboard(request):
     filter_summary = ", ".join(filter_summary_parts)
     filters_applied = bool(filter_summary_parts)
 
-    valid_sort_fields = ['sold_at', 'name', 'quantity', 'annotated_net_revenue', 'annotated_production_cost', 'annotated_net_profit', 'sold_to']
+    valid_sort_fields = [
+        'sold_at',
+        'name',
+        'quantity',
+        'annotated_net_revenue',
+        'annotated_production_cost',
+        'annotated_net_profit',
+        'sold_to',
+    ]
     if sort_by not in valid_sort_fields:
         sort_by = 'sold_at'
+
+    sold_items_ordered = sold_items_query.order_by(f'{order_prefix}{sort_by}', '-id')
+
+    return {
+        'sold_items_query': sold_items_query,
+        'sold_items_ordered': sold_items_ordered,
+        'available_years': available_years,
+        'year_filter': year_filter,
+        'search_query': search_query,
+        'sold_to_filter': sold_to_filter,
+        'payment_method_filter': payment_method_filter,
+        'notes_filter': notes_filter,
+        'start_date': start_date,
+        'end_date': end_date,
+        'sort_by': sort_by,
+        'order': order,
+        'filter_summary': filter_summary,
+        'filters_applied': filters_applied,
+    }
+
+
+@login_required
+def sales_dashboard(request):
+    filtered = _get_filtered_sales(request)
+    sold_items_query = filtered['sold_items_query']
+    sold_items_ordered = filtered['sold_items_ordered']
 
     # Totali calcolati su tutto il queryset filtrato (prima della paginazione)
     sales_totals = sold_items_query.aggregate(
@@ -89,7 +128,6 @@ def sales_dashboard(request):
     total_sales = sales_totals['total_sales']
     total_profit = total_sales - sales_totals['total_production_cost']
 
-    sold_items_ordered = sold_items_query.order_by(f'{order_prefix}{sort_by}', '-id')
     paginator = Paginator(sold_items_ordered, 50)
     sold_items = paginator.get_page(request.GET.get('page'))
 
@@ -101,24 +139,90 @@ def sales_dashboard(request):
         'page_title': 'Vendite',
         'all_payment_methods': PaymentMethod.objects.all(),
         'sale_edit_form': SaleEditForm(),
-        'available_years': available_years,
-        'year_filter': year_filter,
-        'search_query': search_query,
-        'start_date': start_date,
-        'end_date': end_date,
-        'sold_to_filter': sold_to_filter,
-        'payment_method_filter': payment_method_filter,
-        'notes_filter': notes_filter,
-        'sort_by': sort_by,
-        'order': order,
+        'available_years': filtered['available_years'],
+        'year_filter': filtered['year_filter'],
+        'search_query': filtered['search_query'],
+        'start_date': filtered['start_date'],
+        'end_date': filtered['end_date'],
+        'sold_to_filter': filtered['sold_to_filter'],
+        'payment_method_filter': filtered['payment_method_filter'],
+        'notes_filter': filtered['notes_filter'],
+        'sort_by': filtered['sort_by'],
+        'order': filtered['order'],
         'total_sales': total_sales,
         'total_profit': total_profit,
-        'filter_summary': filter_summary,
-        'filters_applied': filters_applied,
+        'filter_summary': filtered['filter_summary'],
+        'filters_applied': filtered['filters_applied'],
         'sort_querystring': sort_querystring,
         'page_querystring': page_querystring,
     }
     return render(request, 'app_3dmage_management/sales.html', context)
+
+
+@login_required
+def export_sales_csv(request):
+    filtered = _get_filtered_sales(request)
+    sold_items_ordered = filtered['sold_items_ordered']
+    year_filter = filtered['year_filter']
+
+    today = timezone.now().strftime("%Y-%m-%d")
+    if year_filter != 'all' and year_filter.isdigit():
+        filename = f'export_vendite_{year_filter}_{today}.csv'
+    else:
+        filename = f'export_vendite_{today}.csv'
+
+    response = HttpResponse(content_type='text/csv; charset=utf-8')
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    response.write('\ufeff'.encode('utf-8'))
+
+    writer = csv.writer(response, delimiter=';')
+    writer.writerow([
+        'Data Vendita',
+        'ID Oggetto',
+        'ID Progetto Origine',
+        'Categoria Progetto',
+        'Oggetto',
+        'Quantita',
+        'Venduto a',
+        'Metodo Pagamento',
+        'Prezzo Unitario Lordo (€)',
+        'Ricavo Lordo (€)',
+        'Commissioni (€)',
+        'Ricavo Netto (€)',
+        'Costo Materiali (€)',
+        'Costo Manodopera (€)',
+        'Costo Totale (€)',
+        'Profitto Netto (€)',
+        'Note',
+    ])
+
+    for item in sold_items_ordered.iterator(chunk_size=500):
+        gross_revenue = (item.sale_price or Decimal('0.00')) * item.quantity
+        net_revenue = item.get_net_revenue()
+        fees = gross_revenue - net_revenue
+        net_profit = item.get_net_profit()
+
+        writer.writerow([
+            item.sold_at.strftime('%d/%m/%Y') if item.sold_at else '',
+            item.custom_id or item.id,
+            item.work_order.custom_id if item.work_order else 'N/A',
+            item.work_order.category.name if item.work_order and item.work_order.category else 'N/A',
+            item.name,
+            item.quantity,
+            item.sold_to,
+            item.payment_method.name if item.payment_method else 'DA PAGARE',
+            f'{item.sale_price:.2f}'.replace('.', ',') if item.sale_price is not None else '',
+            f'{gross_revenue:.2f}'.replace('.', ','),
+            f'{fees:.2f}'.replace('.', ','),
+            f'{net_revenue:.2f}'.replace('.', ','),
+            f'{item.material_cost:.2f}'.replace('.', ','),
+            f'{item.labor_cost:.2f}'.replace('.', ','),
+            f'{item.total_cost:.2f}'.replace('.', ','),
+            f'{net_profit:.2f}'.replace('.', ','),
+            item.notes,
+        ])
+
+    return response
 
 @login_required
 def get_sale_details(request, item_id):
