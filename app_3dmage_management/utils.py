@@ -4,6 +4,7 @@ from pathlib import Path
 from django.core.cache import cache
 from django.core.files.base import ContentFile
 from django.db.models import Min, Max
+from django.db.models.functions import ExtractYear
 from django.utils import timezone
 
 
@@ -21,27 +22,35 @@ def year_date_range(year: int):
 
 
 def get_distinct_years_for_datetime(qs, field_name: str):
-    """Return descending list of years spanning min/max of a DateTimeField without CONVERT_TZ()."""
-    bounds = qs.aggregate(min_val=Min(field_name), max_val=Max(field_name))
-    min_val = bounds.get('min_val')
-    max_val = bounds.get('max_val')
-    if not min_val or not max_val:
-        return []
-    if timezone.is_aware(min_val):
-        min_val = timezone.localtime(min_val)
-    if timezone.is_aware(max_val):
-        max_val = timezone.localtime(max_val)
-    return list(range(max_val.year, min_val.year - 1, -1))
+    """Return descending list of distinct local years present in a DateTimeField without CONVERT_TZ()."""
+    rows = (
+        qs.exclude(**{f'{field_name}__isnull': True})
+        .annotate(_utc_year=ExtractYear(field_name, tzinfo=datetime.timezone.utc))
+        .values('_utc_year')
+        .annotate(min_val=Min(field_name), max_val=Max(field_name))
+        .order_by()
+    )
+    years = set()
+    for row in rows:
+        for bound in (row.get('min_val'), row.get('max_val')):
+            if bound is None:
+                continue
+            if timezone.is_aware(bound):
+                bound = timezone.localtime(bound)
+            years.add(bound.year)
+    return sorted(years, reverse=True)
 
 
 def get_distinct_years_for_date(qs, field_name: str):
-    """Return descending list of years spanning min/max of a DateField."""
-    bounds = qs.aggregate(min_val=Min(field_name), max_val=Max(field_name))
-    min_val = bounds.get('min_val')
-    max_val = bounds.get('max_val')
-    if not min_val or not max_val:
-        return []
-    return list(range(max_val.year, min_val.year - 1, -1))
+    """Return descending list of distinct years actually present in a DateField."""
+    years = (
+        qs.exclude(**{f'{field_name}__isnull': True})
+        .annotate(_distinct_year=ExtractYear(field_name))
+        .values_list('_distinct_year', flat=True)
+        .distinct()
+        .order_by('-_distinct_year')
+    )
+    return [int(y) for y in years if y is not None]
 
 
 def build_querystring(get_params, exclude=(), overrides=None) -> str:

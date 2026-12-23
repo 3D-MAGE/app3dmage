@@ -1088,6 +1088,152 @@ class TransferAccountingTests(TestCase):
             self.assertIsNone(r.context['all_movements'])
 
 
+class AccountingYearFilterTests(TestCase):
+    def setUp(self):
+        from django.contrib.auth.models import User
+        from decimal import Decimal
+        self.user = User.objects.create_user('year_tester', 'y@example.com', 'pass123')
+        self.client.force_login(self.user)
+        self.pm = PaymentMethod.objects.create(name='Contanti', balance=Decimal('100.00'))
+        self.cat = ExpenseCategory.objects.create(name='Attrezzatura')
+
+    def test_get_distinct_years_for_date_excludes_empty_gap_years(self):
+        import datetime
+        from decimal import Decimal
+        from .utils import get_distinct_years_for_date
+
+        Expense.objects.create(description='Storica 1990', amount=Decimal('10.00'), expense_date=datetime.date(1990, 5, 1))
+        Expense.objects.create(description='Stampante 2021', amount=Decimal('500.00'), expense_date=datetime.date(2021, 4, 8))
+        Expense.objects.create(description='Bobina 2026', amount=Decimal('20.00'), expense_date=datetime.date(2026, 2, 10))
+        StockItem.objects.create(name='Senza data', quantity=1, status='SOLD', sold_at=None)
+
+        self.assertEqual(
+            get_distinct_years_for_date(Expense.objects.all(), 'expense_date'),
+            [2026, 2021, 1990],
+        )
+        self.assertEqual(
+            get_distinct_years_for_date(StockItem.objects.filter(status='SOLD'), 'sold_at'),
+            [],
+        )
+
+    def test_get_distinct_years_for_datetime_excludes_gaps_and_handles_tz_boundary(self):
+        import datetime
+        from .utils import get_distinct_years_for_datetime
+
+        wo = WorkOrder.objects.create(name='WO DateTime Years')
+        # 2025-12-31 23:30 UTC == 2026-01-01 00:30 CET (Europe/Rome)
+        boundary_dt = datetime.datetime(2025, 12, 31, 23, 30, tzinfo=datetime.timezone.utc)
+        old_dt = datetime.datetime(2021, 6, 15, 12, 0, tzinfo=datetime.timezone.utc)
+        PrintFile.objects.create(work_order=wo, name='Boundary', created_at=boundary_dt)
+        PrintFile.objects.create(work_order=wo, name='Old', created_at=old_dt)
+
+        self.assertEqual(
+            get_distinct_years_for_datetime(PrintFile.objects.all(), 'created_at'),
+            [2026, 2021],
+        )
+
+    def test_accounting_dashboard_real_years_all_totals_and_quick_pills(self):
+        import datetime
+        from decimal import Decimal
+        from urllib.parse import parse_qs
+
+        current_year = timezone.now().year
+        Expense.objects.create(
+            description='Stampante 2021',
+            amount=Decimal('800.00'),
+            category=self.cat,
+            payment_method=self.pm,
+            expense_date=datetime.date(2021, 4, 8),
+        )
+        Expense.objects.create(
+            description='Filamento 2025',
+            amount=Decimal('50.00'),
+            category=self.cat,
+            payment_method=self.pm,
+            expense_date=datetime.date(2025, 7, 15),
+        )
+        Expense.objects.create(
+            description='Spesa 2026',
+            amount=Decimal('25.00'),
+            category=self.cat,
+            payment_method=self.pm,
+            expense_date=datetime.date(2026, 3, 10),
+        )
+        StockItem.objects.create(
+            name='Vendita 2025',
+            quantity=1,
+            status='SOLD',
+            sale_price=Decimal('100.00'),
+            payment_method=self.pm,
+            sold_at=datetime.date(2025, 6, 17),
+        )
+        StockItem.objects.create(
+            name='Vendita 2026',
+            quantity=1,
+            status='SOLD',
+            sale_price=Decimal('200.00'),
+            payment_method=self.pm,
+            sold_at=datetime.date(2026, 4, 10),
+        )
+
+        # Default: current_year
+        res_default = self.client.get(reverse('accounting_dashboard'))
+        self.assertEqual(res_default.status_code, 200)
+        expected_years = sorted({2026, 2025, 2021, current_year}, reverse=True)
+        self.assertEqual(res_default.context['available_years'], expected_years)
+        for missing_year in (2022, 2023, 2024, 1990):
+            self.assertNotIn(missing_year, res_default.context['available_years'])
+        self.assertEqual(res_default.context['year_filter'], str(current_year))
+        self.assertEqual(res_default.context['year_period_label'], str(current_year))
+
+        # ?year=all: totals across 2021 + 2025 + 2026
+        res_all = self.client.get(reverse('accounting_dashboard'), {'year': 'all'})
+        self.assertEqual(res_all.status_code, 200)
+        self.assertEqual(res_all.context['year_filter'], 'all')
+        self.assertEqual(res_all.context['year_period_label'], 'Tutti gli anni')
+        self.assertEqual(res_all.context['total_income'], Decimal('300.00'))
+        self.assertEqual(res_all.context['total_expenses'], Decimal('875.00'))
+        self.assertEqual(res_all.context['profit'], Decimal('-575.00'))
+        self.assertContains(res_all, 'ENTRATE TOTALI (Tutti gli anni)')
+        self.assertContains(res_all, 'USCITE TOTALI (Tutti gli anni)')
+        self.assertContains(res_all, 'PROFITTO NETTO (Tutti gli anni)')
+        self.assertContains(res_all, '<option value="all" selected>Tutti</option>', html=True)
+        all_opt = next(opt for opt in res_all.context['year_quick_options'] if opt['value'] == 'all')
+        self.assertTrue(all_opt['is_active'])
+
+        # Quick year links preserve filters and strip pagination params
+        res_filtered = self.client.get(
+            reverse('accounting_dashboard'),
+            {
+                'payment_method': str(self.pm.id),
+                'category': str(self.cat.id),
+                'q': 'Spesa',
+                'tab': 'expenses',
+                'expense_page': '2',
+                'all_page': '3',
+                'year': '2026',
+            },
+        )
+        self.assertEqual(res_filtered.status_code, 200)
+        all_opt_filtered = next(opt for opt in res_filtered.context['year_quick_options'] if opt['value'] == 'all')
+        qs_dict = parse_qs(all_opt_filtered['qs'])
+        self.assertEqual(qs_dict.get('year'), ['all'])
+        self.assertEqual(qs_dict.get('payment_method'), [str(self.pm.id)])
+        self.assertEqual(qs_dict.get('category'), [str(self.cat.id)])
+        self.assertEqual(qs_dict.get('q'), ['Spesa'])
+        self.assertEqual(qs_dict.get('tab'), ['expenses'])
+        for page_param in ('all_page', 'income_page', 'expense_page', 'transfer_page'):
+            self.assertNotIn(page_param, qs_dict)
+
+        # Invalid year values safely fall back to 'all'
+        for invalid in ('abc', '99999', '0'):
+            res_invalid = self.client.get(reverse('accounting_dashboard'), {'year': invalid})
+            self.assertEqual(res_invalid.status_code, 200)
+            self.assertEqual(res_invalid.context['year_filter'], 'all')
+            self.assertEqual(res_invalid.context['total_income'], Decimal('300.00'))
+            self.assertEqual(res_invalid.context['total_expenses'], Decimal('875.00'))
+
+
 class QuoteNotesTests(TestCase):
     def setUp(self):
         from django.contrib.auth.models import User

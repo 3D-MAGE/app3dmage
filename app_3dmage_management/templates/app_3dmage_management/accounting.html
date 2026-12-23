@@ -14,10 +14,21 @@
     </div>
 
     <!-- Riepilogo Finanziario (sempre visibile e sticky) -->
+    <ul class="nav nav-pills accounting-tabs gap-1 mb-3 align-items-center flex-wrap" aria-label="Filtro rapido periodo">
+        <li class="me-1">
+            <span class="small text-white-50"><i class="bi bi-calendar3 me-1"></i>Periodo:</span>
+        </li>
+        {% for opt in year_quick_options %}
+        <li class="nav-item">
+            <a class="nav-link py-1 px-2 small {% if opt.is_active %}active{% endif %}"
+               href="{% url 'accounting_dashboard' %}{% if opt.qs %}?{{ opt.qs }}{% endif %}">{{ opt.label }}</a>
+        </li>
+        {% endfor %}
+    </ul>
     <div class="row g-3 financial-summary">
-        <div class="col-md-4"><div class="card bg-dark-card p-3 text-center"><h6 class="text-muted small">ENTRATE TOTALI</h6><h3 class="text-success fw-bold">{{ total_income|floatformat:2 }}€</h3></div></div>
-        <div class="col-md-4"><div class="card bg-dark-card p-3 text-center"><h6 class="text-muted small">USCITE TOTALI</h6><h3 class="text-danger fw-bold">{{ total_expenses|floatformat:2 }}€</h3></div></div>
-        <div class="col-md-4"><div class="card bg-dark-card p-3 text-center"><h6 class="text-muted small">PROFITTO NETTO</h6><h3 class="{% if profit >= 0 %}text-success{% else %}text-danger{% endif %} fw-bold">{{ profit|floatformat:2 }}€</h3></div></div>
+        <div class="col-md-4"><div class="card bg-dark-card p-3 text-center"><h6 class="text-muted small">ENTRATE TOTALI ({{ year_period_label }})</h6><h3 class="text-success fw-bold">{{ total_income|floatformat:2 }}€</h3></div></div>
+        <div class="col-md-4"><div class="card bg-dark-card p-3 text-center"><h6 class="text-muted small">USCITE TOTALI ({{ year_period_label }})</h6><h3 class="text-danger fw-bold">{{ total_expenses|floatformat:2 }}€</h3></div></div>
+        <div class="col-md-4"><div class="card bg-dark-card p-3 text-center"><h6 class="text-muted small">PROFITTO NETTO ({{ year_period_label }})</h6><h3 class="{% if profit >= 0 %}text-success{% else %}text-danger{% endif %} fw-bold">{{ profit|floatformat:2 }}€</h3></div></div>
     </div>
 </div>
 
@@ -88,7 +99,7 @@
                 <label for="q" class="form-label">Cerca per Descrizione/Note</label>
                 <input type="text" class="form-control form-control-sm" name="q" id="q" value="{{ search_query|default:'' }}">
             </div>
-            <div class="col-md-3">
+            <div class="col-md-2">
                 <label for="payment_method" class="form-label">Metodo Pagamento</label>
                 <select class="form-select form-select-sm" name="payment_method" id="payment_method">
                     <option value="">Tutti</option>
@@ -98,7 +109,7 @@
                 </select>
             </div>
             <!-- NUOVO: Filtro Categoria -->
-            <div class="col-md-3">
+            <div class="col-md-2">
                 <label for="category" class="form-label">Categoria Spesa</label>
                 <select class="form-select form-select-sm" name="category" id="category">
                     <option value="">Tutte</option>
@@ -107,7 +118,7 @@
                     {% endfor %}
                 </select>
             </div>
-            <div class="col-md-1">
+            <div class="col-md-2">
                 <label for="year" class="form-label">Anno</label>
                 <select class="form-select form-select-sm" name="year" id="year">
                     <option value="all" {% if year_filter == 'all' %}selected{% endif %}>Tutti</option>
@@ -116,11 +127,9 @@
                     {% endfor %}
                 </select>
             </div>
-            <div class="col-md-1 d-grid">
-                <button type="submit" class="btn btn-sm btn-primary-custom">Filtra</button>
-            </div>
-            <div class="col-md-1 d-grid">
-                <a href="{% url 'accounting_dashboard' %}" class="btn btn-sm btn-outline-secondary">Azzera</a>
+            <div class="col-md-3 d-flex gap-2">
+                <button type="submit" class="btn btn-sm btn-primary-custom flex-fill">Filtra</button>
+                <a href="{% url 'accounting_dashboard' %}" class="btn btn-sm btn-outline-secondary flex-fill">Azzera</a>
             </div>
         </form>
     </div>

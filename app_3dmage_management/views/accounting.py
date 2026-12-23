@@ -48,7 +48,38 @@ def accounting_dashboard(request):
     if 'year' not in request.GET:
         year_filter = str(current_year)
     else:
-        year_filter = request.GET.get('year', '').strip() or 'all'
+        raw_year = request.GET.get('year', '').strip()
+        if raw_year.isdigit() and 1 <= int(raw_year) <= 9998:
+            year_filter = raw_year
+        else:
+            year_filter = 'all'
+
+    year_period_label = 'Tutti gli anni' if year_filter == 'all' else year_filter
+    year_quick_options = [
+        {
+            'value': 'all',
+            'label': 'Tutti',
+            'is_active': year_filter == 'all',
+            'qs': build_querystring(
+                request.GET,
+                exclude=('all_page', 'income_page', 'expense_page', 'transfer_page'),
+                overrides={'year': 'all'},
+            ),
+        },
+        *[
+            {
+                'value': str(y),
+                'label': str(y),
+                'is_active': year_filter == str(y),
+                'qs': build_querystring(
+                    request.GET,
+                    exclude=('all_page', 'income_page', 'expense_page', 'transfer_page'),
+                    overrides={'year': y},
+                ),
+            }
+            for y in available_years
+        ],
+    ]
 
     income_items_query = StockItem.objects.filter(status='SOLD', payment_method__isnull=False)
     if search_query:
@@ -258,6 +289,8 @@ def accounting_dashboard(request):
         'transfer_form': TransferForm(),
         'correct_balance_form': CorrectBalanceForm(),
         'available_years': available_years,
+        'year_quick_options': year_quick_options,
+        'year_period_label': year_period_label,
         'search_query': search_query,
         'year_filter': year_filter,
         'payment_method_filter': payment_method_filter,
